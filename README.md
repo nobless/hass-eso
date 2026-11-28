@@ -28,20 +28,32 @@ If you wish for real-time statistics - consider using 3rd party meters (like She
 
 # Installation
 
-### HACS
-1. Navigate to HACS Integrations
-2. Click `Custom repositories`
-3. Paste repository URL `https://github.com/algirdasc/hass-eso` to `Repository` field
-4. Choose `Integration` category
-5. Click `Add`
-6. Install & configure component (see Configuration)
-7. Restart HA
+### Marketplace (Home Assistant 2026.11 or later)
 
-### Native
+1. Open **Settings → Marketplace → Add from link**.
+2. Connect GitHub in Home Assistant if prompted, then add
+   <https://github.com/algirdasc/hass-eso>.
+   Select **Integration** if Marketplace asks for the type.
+3. Install the repository and restart Home Assistant if prompted.
+4. Add **ESO Energy Consumption** under **Settings → Devices & services**.
 
-1. Upload `custom_components` directory to your HA `config` directory
-2. Configure component (see Configuration)
-3. Restart HA
+Home Assistant migrates existing HACS installations to Marketplace and keeps
+their repository source. Check the repository URL in Marketplace before
+updating an existing installation. Marketplace can manage the `eso`
+integration from one repository at a time.
+
+### HACS (Home Assistant 2026.10 or earlier)
+
+1. Open **HACS → Custom repositories**.
+2. Add <https://github.com/algirdasc/hass-eso> as an **Integration**.
+3. Install it, restart Home Assistant, and add **ESO Energy Consumption**
+   under **Settings → Devices & services**.
+
+### Manual installation
+
+1. Copy `custom_components/eso` into your Home Assistant configuration
+   directory under `custom_components/`.
+2. Restart Home Assistant and add **ESO Energy Consumption**.
 
 # Configuration
 
