@@ -95,6 +95,7 @@ from .meter_time import METER_TIMEZONE, day_start, hourly_timestamps, utc_hour
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = ["sensor"]
+IMPORT_LOCKS_KEY = f"{DOMAIN}.import_locks"
 
 
 
@@ -286,7 +287,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
     )
     max_retries = IGNITIS_MAX_RETRIES if provider == PROVIDER_IGNITIS else 1
 
-    import_lock = asyncio.Lock()
+    # Reloads create a new client, but an old executor call may still be
+    # running. Keep the lock for the entry's lifetime across reloads.
+    import_locks = hass.data.setdefault(IMPORT_LOCKS_KEY, {})
+    import_lock = import_locks.setdefault(entry.entry_id, asyncio.Lock())
     unloaded = False
     retry_cancel = None
     pending_store = _pending_days_store(hass, entry) if provider == PROVIDER_IGNITIS else None
@@ -317,6 +321,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         date_to: datetime | None = None,
         *,
         recover_pending: bool = False,
+    ) -> bool:
+        if unloaded or hass.is_stopping:
+            return False
+        # The task, rather than the service or timer awaiting it, owns the
+        # lock. Canceling the waiter must not unlock a running executor job.
+        task = hass.async_create_task(
+            async_run_locked_import(now, retry, date_from, date_to, recover_pending),
+            f"{DOMAIN} import {entry.entry_id}",
+        )
+        return await asyncio.shield(task)
+
+    async def async_run_locked_import(
+        now: datetime,
+        retry: int,
+        date_from: datetime | None,
+        date_to: datetime | None,
+        recover_pending: bool,
     ) -> bool:
         # Login mutates the HTTP session and clears the dataset. Keep scheduled,
         # retry and manual jobs from sharing either object at the same time.
@@ -659,14 +680,17 @@ async def async_unload_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool
 
 async def async_remove_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> None:
     """Remove the stored account state when an entry is deleted."""
-    provider = entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER)
-    if provider == PROVIDER_IGNITIS:
-        await _pending_days_store(hass, entry).async_remove()
-    elif provider == PROVIDER_ESO:
-        for manual_2fa in (False, True):
-            filename = session_filename(entry.data[CONF_USERNAME], manual_2fa=manual_2fa)
-            path = Path(hass.config.path(filename))
-            await hass.async_add_executor_job(path.unlink, True)
+    import_locks = hass.data.setdefault(IMPORT_LOCKS_KEY, {})
+    async with import_locks.setdefault(entry.entry_id, asyncio.Lock()):
+        provider = entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER)
+        if provider == PROVIDER_IGNITIS:
+            await _pending_days_store(hass, entry).async_remove()
+        elif provider == PROVIDER_ESO:
+            for manual_2fa in (False, True):
+                filename = session_filename(entry.data[CONF_USERNAME], manual_2fa=manual_2fa)
+                path = Path(hass.config.path(filename))
+                await hass.async_add_executor_job(path.unlink, True)
+    import_locks.pop(entry.entry_id, None)
 
 
 async def async_reload_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> None:
