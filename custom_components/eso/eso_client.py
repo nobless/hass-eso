@@ -3,6 +3,7 @@ import re
 import json
 import time
 import imaplib
+import ssl
 import email
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -72,10 +73,11 @@ MONTHS = [
 _LOGGER = logging.getLogger(__name__)
 
 
-def manual_session_filename(username: str) -> str:
-    """Keep manually authorized cookies tied to the account that entered the code."""
+def session_filename(username: str, *, manual_2fa: bool = False) -> str:
+    """Keep cached sessions scoped to the ESO account and login mode."""
     account_key = sha256(username.lower().encode()).hexdigest()
-    return f"eso_manual_session_{account_key}.json"
+    prefix = "eso_manual_session" if manual_2fa else "eso_session"
+    return f"{prefix}_{account_key}.json"
 
 
 class ESOClient:
@@ -390,7 +392,13 @@ class ESOClient:
 
     def _imap_connection(self) -> imaplib.IMAP4_SSL:
         cfg = self.imap_config
-        return imaplib.IMAP4_SSL(cfg["host"], cfg.get("port", 993), timeout=IMAP_TIMEOUT)
+        # IMAP4_SSL's default encrypts the connection without checking its peer.
+        return imaplib.IMAP4_SSL(
+            cfg["host"],
+            cfg.get("port", 993),
+            ssl_context=ssl.create_default_context(),
+            timeout=IMAP_TIMEOUT,
+        )
 
     def _select_otp_folder(self, conn: imaplib.IMAP4_SSL, *, readonly: bool) -> bytes:
         cfg = self.imap_config

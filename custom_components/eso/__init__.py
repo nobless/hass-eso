@@ -80,7 +80,6 @@ from .const import (
     PROVIDERS,
     RETRY_DELAY_SECONDS,
     SERVICE_IMPORT_NOW,
-    SESSION_FILE,
     SUBENTRY_TYPE_OBJECT,
     signal_stored_updated,
 )
@@ -88,7 +87,7 @@ from .eso_client import (
     ESOAuthError,
     ESOClient,
     ESOManualCodeRequired,
-    manual_session_filename,
+    session_filename,
 )
 from .ignitis_client import IgnitisClient
 from .meter_time import METER_TIMEZONE, day_start, hourly_timestamps, utc_hour
@@ -269,7 +268,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             password=entry.data[CONF_PASSWORD],
             imap_config=imap_config,
             session_file=hass.config.path(
-                manual_session_filename(username) if manual_2fa else SESSION_FILE
+                session_filename(username, manual_2fa=manual_2fa)
             ),
             manual_2fa=manual_2fa,
         )
@@ -621,9 +620,10 @@ async def async_remove_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> None
     if provider == PROVIDER_IGNITIS:
         await _pending_days_store(hass, entry).async_remove()
     elif provider == PROVIDER_ESO:
-        filename = manual_session_filename(entry.data[CONF_USERNAME])
-        path = Path(hass.config.path(filename))
-        await hass.async_add_executor_job(path.unlink, True)
+        for manual_2fa in (False, True):
+            filename = session_filename(entry.data[CONF_USERNAME], manual_2fa=manual_2fa)
+            path = Path(hass.config.path(filename))
+            await hass.async_add_executor_job(path.unlink, True)
 
 
 async def async_reload_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> None:

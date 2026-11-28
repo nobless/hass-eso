@@ -50,7 +50,6 @@ from .const import (
     PROVIDER_ESO,
     PROVIDER_IGNITIS,
     PROVIDERS,
-    SESSION_FILE,
     SUBENTRY_TYPE_OBJECT,
 )
 from .eso_client import (
@@ -60,7 +59,7 @@ from .eso_client import (
     ESOError,
     ESOInvalidCode,
     ESOManualCodeRequired,
-    manual_session_filename,
+    session_filename,
 )
 from .ignitis_client import IgnitisClient
 
@@ -173,7 +172,7 @@ def _make_client(
         password=password,
         imap_config=_runtime_imap(imap),
         session_file=hass.config.path(
-            manual_session_filename(username) if manual_2fa else SESSION_FILE
+            session_filename(username, manual_2fa=manual_2fa)
         ),
         manual_2fa=manual_2fa,
     )
@@ -264,7 +263,7 @@ class _ManualTwoFactorFlow:
             self._manual_client = ESOClient(
                 username,
                 user_input.get(CONF_PASSWORD) or password,
-                session_file=self.hass.config.path(manual_session_filename(username)),
+                session_file=self.hass.config.path(session_filename(username, manual_2fa=True)),
                 manual_2fa=True,
             )
             try:

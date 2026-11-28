@@ -50,9 +50,6 @@ DEFAULT_IMAP_SENDER = "savitarna@eso.lt"
 DEFAULT_IMAP_FOLDER = "INBOX"
 DEFAULT_PRICE_CURRENCY = "EUR"
 
-# Persisted authenticated session (see ESOClient)
-SESSION_FILE = "eso_session.json"
-
 # ESO energy series keys
 POWER_CONSUMED = "P+"
 POWER_RETURNED = "P-"

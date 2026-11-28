@@ -115,6 +115,11 @@ the authenticated session until ESO expires it.
   After successful authentication, the integration removes just the used
   message on UIDPLUS servers. Other servers keep it in the mailbox.
 
+The IMAP server needs a certificate trusted by Home Assistant. Automatic
+sessions are cached separately for each ESO account. The first import after
+upgrading from a shared session cache signs in again because the old cache
+does not identify its owner.
+
 The mailbox settings you provide are:
 
 | Name     |  Type  | Required |    Default     | Description                                                                 |
