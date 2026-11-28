@@ -202,7 +202,7 @@ def _settings_schema(defaults: dict) -> vol.Schema:
                 CONF_PRICE_ENTITY,
                 description={"suggested_value": defaults.get(CONF_PRICE_ENTITY)},
             ): selector.EntitySelector(
-                selector.EntitySelectorConfig(domain="sensor")
+                selector.EntitySelectorConfig(filter={"domain": "sensor"})
             ),
             vol.Required(
                 CONF_PRICE_CURRENCY,
@@ -614,6 +614,12 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
         )
         if self._reauth_entry.data.get(CONF_MANUAL_2FA):
             return await self.async_step_manual_login()
+        return await self.async_step_reauth_2fa()
+
+    async def async_step_reauth_2fa(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        # Core dispatches to this step when a menu is resumed without a choice.
         return self.async_show_menu(
             step_id="reauth_2fa", menu_options=["reauth_confirm", "manual_login"]
         )
@@ -697,10 +703,15 @@ class ESOOptionsFlow(_ManualTwoFactorFlow, OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         if self.config_entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER) == PROVIDER_ESO:
-            return self.async_show_menu(
-                step_id="eso_2fa", menu_options=["update_imap", "manual_login"]
-            )
+            return await self.async_step_eso_2fa()
         return await self._async_update_credentials("init", user_input)
+
+    async def async_step_eso_2fa(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return self.async_show_menu(
+            step_id="eso_2fa", menu_options=["update_imap", "manual_login"]
+        )
 
     async def async_step_update_imap(
         self, user_input: dict[str, Any] | None = None
