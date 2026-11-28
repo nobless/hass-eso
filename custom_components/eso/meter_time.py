@@ -1,5 +1,6 @@
 """Convert Lithuanian meter wall-clock labels to Recorder timestamps."""
 
+from collections.abc import Collection
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -22,7 +23,7 @@ def hourly_timestamps(day: date) -> range:
     )
 
 
-def meter_timestamp(wall_time: datetime, seen: dict) -> float | None:
+def meter_timestamp(wall_time: datetime, seen: Collection[float]) -> float | None:
     """Choose the next valid instant for an hourly label in provider order."""
     if wall_time.tzinfo is not None:
         # Prefer an explicit offset whenever the provider supplies one.

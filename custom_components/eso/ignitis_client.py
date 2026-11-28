@@ -4,7 +4,6 @@ import time
 import uuid
 from collections import Counter
 from datetime import date, datetime, timedelta
-from math import isfinite
 
 import requests
 
@@ -19,6 +18,7 @@ from .const import (
 )
 from .eso_client import ESOAuthError, ESOConnectionError
 from .meter_time import METER_TIMEZONE, hourly_timestamps, meter_timestamp
+from .readings import finite_reading
 
 LOGIN_URL = "https://energy-smart-api.ignitis.lt/api/users/login"
 GENERATION_URL = "https://energy-smart-api.ignitis.lt/api/v2/objects/usage/{object}/day"
@@ -369,25 +369,36 @@ class IgnitisClient:
         result: dict = {POWER_CONSUMED: {}, POWER_RETURNED: {}, EXPORT_BALANCE_KEY: None}
         export = dataset.get("exportBalance")
         if isinstance(export, dict) and export.get("balance") is not None:
-            try:
-                balance = float(export["balance"])
-            except (TypeError, ValueError, OverflowError):
+            result[EXPORT_BALANCE_KEY] = finite_reading(export["balance"])
+            if result[EXPORT_BALANCE_KEY] is None:
                 _LOGGER.warning("Ignitis returned an invalid export balance")
-            else:
-                if isfinite(balance):
-                    result[EXPORT_BALANCE_KEY] = balance
-                else:
-                    _LOGGER.warning("Ignitis returned a non-finite export balance")
-        for record in dataset.get("data", []):
+
+        records = dataset.get("data") or []
+        if not isinstance(records, list):
+            raise ESOConnectionError("Ignitis hourly response did not contain a list of readings")
+        seen: set[float] = set()
+        skipped = 0
+        invalid = {POWER_CONSUMED: 0, POWER_RETURNED: 0}
+        for record in records:
             try:
-                timestamp = meter_timestamp(
-                    datetime.fromisoformat(record["startTime"]), result[POWER_CONSUMED]
-                )
-                if timestamp is None:
-                    _LOGGER.warning("Ignitis: unexpected meter hour %s", record["startTime"])
-                    continue
-                result[POWER_CONSUMED][timestamp] = record.get("consumed") or 0.0
-                result[POWER_RETURNED][timestamp] = record.get("supplied") or 0.0
-            except Exception as e:  # noqa: BLE001
-                _LOGGER.error("Failed to parse dataset record %s: %s", record, e)
+                timestamp = meter_timestamp(datetime.fromisoformat(record["startTime"]), seen)
+            except (KeyError, TypeError, ValueError, OverflowError):
+                timestamp = None
+            if timestamp is None:
+                skipped += 1
+                continue
+            # Count the repeated local hour even if its consumption or export
+            # reading is absent, so the next row can still map to the later hour.
+            seen.add(timestamp)
+            for series, field in ((POWER_CONSUMED, "consumed"), (POWER_RETURNED, "supplied")):
+                value = finite_reading(record.get(field))
+                if value is None:
+                    invalid[series] += 1
+                else:
+                    result[series][timestamp] = value
+        if skipped or any(invalid.values()):
+            _LOGGER.debug(
+                "Ignitis hourly response: skipped %d invalid timestamps and %d consumption / %d export readings",
+                skipped, invalid[POWER_CONSUMED], invalid[POWER_RETURNED],
+            )
         return result

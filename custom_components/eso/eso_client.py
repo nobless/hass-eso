@@ -20,6 +20,7 @@ from .objects_parser import (
     SelectObjectsParser,
     clean_object_name,
 )
+from .readings import finite_reading
 
 BASE_URL = "https://mano.eso.lt"
 LOGIN_URL = BASE_URL + "/?destination=/consumption"
@@ -705,14 +706,9 @@ class ESOClient:
                 if dataset.get("key") != "stored":
                     continue
                 for record in dataset.get("record", []):
-                    if record.get("value") is None:
-                        continue
-                    try:
-                        series[record["date"]] = float(record["value"])
-                    except (TypeError, ValueError):
-                        _LOGGER.warning(
-                            "ESO: unparsable stored record %s", record
-                        )
+                    value = finite_reading(record.get("value"))
+                    if value is not None:
+                        series[record["date"]] = value
         return series
 
     def get_dataset(self, obj: str) -> dict | None:
@@ -722,16 +718,24 @@ class ESOClient:
 
     @staticmethod
     def parse_dataset(dataset: dict) -> dict:
-        result = {}
+        result: dict[float, float] = {}
+        seen: set[float] = set()
+        skipped = 0
         for record in dataset["record"]:
             try:
                 dt = datetime.strptime(record["date"], "%Y%m%d%H%M")
-                ts = meter_timestamp(dt, result)
-                if ts is None:
-                    _LOGGER.warning("ESO: unexpected meter hour %s", record["date"])
-                    continue
-                val = abs(float(record["value"])) if record["value"] is not None else 0.0
-                result[ts] = val
-            except Exception as e:
-                _LOGGER.error(f"Failed to parse dataset record {record}: {e}")
+                timestamp = meter_timestamp(dt, seen)
+            except (KeyError, TypeError, ValueError, OverflowError):
+                timestamp = None
+            if timestamp is None:
+                skipped += 1
+                continue
+            seen.add(timestamp)
+            value = finite_reading(record.get("value"))
+            if value is None:
+                skipped += 1
+                continue
+            result[timestamp] = abs(value)
+        if skipped:
+            _LOGGER.debug("ESO hourly response: skipped %d invalid timestamps or readings", skipped)
         return result
