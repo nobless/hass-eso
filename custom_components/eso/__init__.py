@@ -31,6 +31,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ServiceValidationErr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later, async_track_point_in_time
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
@@ -69,6 +70,7 @@ from .const import (
     EXPORT_BALANCE_KEY,
     IGNITIS_IMPORT_HOUR,
     IGNITIS_IMPORT_MINUTE,
+    IGNITIS_MAX_PENDING_DAYS,
     IGNITIS_MAX_RETRIES,
     IGNITIS_RETRY_DELAY_SECONDS,
     PROVIDER_IGNITIS,
@@ -187,6 +189,10 @@ def _need_retry(dataset: dict | None, target_day: date, obj: dict) -> bool:
     )
 
 
+def _pending_days_store(hass: HomeAssistant, entry: ESOConfigEntry) -> Store[list[str]]:
+    return Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.pending_days")
+
+
 def _entry_objects(entry: ESOConfigEntry) -> list[dict]:
     """Return the configured objects (one per subentry) as object dicts."""
     return [
@@ -263,12 +269,35 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
 
     import_lock = asyncio.Lock()
     unloaded = False
+    retry_cancel = None
+    pending_store = _pending_days_store(hass, entry) if provider == PROVIDER_IGNITIS else None
+    pending_days: set[date] = set()
+    if pending_store is not None:
+        for raw_day in await pending_store.async_load() or []:
+            try:
+                pending_days.add(date.fromisoformat(raw_day))
+            except (TypeError, ValueError):
+                _LOGGER.warning("Ignoring malformed Ignitis pending day: %r", raw_day)
+
+    async def async_save_pending_days() -> None:
+        if pending_store is not None and not unloaded:
+            await pending_store.async_save([day.isoformat() for day in sorted(pending_days)])
+
+    async def async_queue_pending_day(day: date) -> None:
+        if pending_store is None or unloaded or day in pending_days:
+            return
+        # Persist on the first failure. A restart can cancel a short retry
+        # before it exhausts its attempts, and that day still needs recovery.
+        pending_days.add(day)
+        await async_save_pending_days()
 
     async def async_import_generation(
         now: datetime,
         retry: int = 0,
         date_from: datetime | None = None,
         date_to: datetime | None = None,
+        *,
+        recover_pending: bool = False,
     ) -> None:
         # Login mutates the HTTP session and clears the dataset. Keep scheduled,
         # retry and manual jobs from sharing either object at the same time.
@@ -277,16 +306,61 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 # External statistics are queued asynchronously. A new import
                 # must read the previous import's committed sums as its anchor.
                 await get_instance(hass).async_block_till_done()
-                await _async_import_generation(now, retry, date_from, date_to)
+                if recover_pending and pending_days:
+                    try:
+                        await async_recover_pending_days(now)
+                    except Exception:
+                        _LOGGER.exception("Could not process the Ignitis recovery queue")
+                try:
+                    await _async_import_generation(now, retry, date_from, date_to)
+                except Exception:
+                    if date_from is None:
+                        await async_queue_pending_day(
+                            now.astimezone(METER_TIMEZONE).date() - timedelta(days=1)
+                        )
+                    raise
+
+    async def async_recover_pending_days(now: datetime) -> None:
+        meter_day = now.astimezone(METER_TIMEZONE).date()
+        cutoff = meter_day - timedelta(days=IGNITIS_MAX_PENDING_DAYS)
+        yesterday = meter_day - timedelta(days=1)
+        expired = {day for day in pending_days if day < cutoff}
+        if expired:
+            _LOGGER.warning("Ignitis recovery expired for %s", ", ".join(map(str, sorted(expired))))
+            pending_days.difference_update(expired)
+            await async_save_pending_days()
+        for day in sorted(pending_days):
+            if day >= yesterday or unloaded or hass.is_stopping:
+                break  # The fresh daily import handles yesterday.
+            try:
+                complete = await _async_import_generation(
+                    now, 0, day_start(day), day_start(day), required_day=day
+                )
+                if complete:
+                    # Recovered rows can seed the following day. Wait for
+                    # Recorder to commit them before reading the next anchor
+                    # or dropping this day from the persisted queue.
+                    await get_instance(hass).async_block_till_done()
+                    pending_days.discard(day)
+                    await async_save_pending_days()
+            except Exception:
+                _LOGGER.exception("Ignitis recovery failed for %s; will retry later", day)
 
     async def _async_import_generation(
         now: datetime,
         retry: int = 0,
         date_from: datetime | None = None,
         date_to: datetime | None = None,
-    ) -> None:
+        *,
+        required_day: date | None = None,
+    ) -> bool:
+        nonlocal retry_cancel
+        if unloaded or hass.is_stopping:
+            return False
         objects = _entry_objects(entry)
-        all_failed = False
+        target_day = now.astimezone(METER_TIMEZONE).date() - timedelta(days=1)
+        check_day = target_day if date_from is None else required_day
+        failed = False
         auth_failed = False
         try:
             _LOGGER.info("Logging in to %s...", provider.upper())
@@ -296,9 +370,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             auth_failed = True
         except Exception as err:
             _LOGGER.error("%s login error: %s", provider.upper(), err)
-            all_failed = True
+            failed = True
         # Fetching after a failed login can reuse credentials from an earlier run.
-        for obj in objects if not (auth_failed or all_failed) else []:
+        for obj in objects if not (auth_failed or failed) else []:
             _LOGGER.info("Fetching %s dataset [%s]", provider.upper(), obj[CONF_NAME])
             try:
                 if date_from is not None:
@@ -316,8 +390,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 break
             except Exception as err:
                 _LOGGER.error("%s fetch dataset error [%s]: %s", provider.upper(), obj[CONF_NAME], err)
-                all_failed = True
+                failed = True
                 continue
+            if unloaded or hass.is_stopping:
+                return False
             dataset = client.get_dataset(obj[CONF_ID])
             if (
                 provider == PROVIDER_IGNITIS
@@ -329,18 +405,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 if balance is not None:
                     entry.runtime_data.ignitis_balances[obj[CONF_ID]] = balance
                     async_dispatcher_send(hass, signal_stored_updated(entry.entry_id))
-            target_day = now.astimezone(METER_TIMEZONE).date() - timedelta(days=1)
-            # Only the daily run can be incomplete because yesterday's data is
-            # not published yet; a backfill spans days that are already closed.
-            if (
-                provider == PROVIDER_IGNITIS
-                and date_from is None
-                and _need_retry(dataset, target_day, obj)
-            ):
-                _LOGGER.warning("Received incomplete data for %s, will retry later", obj[CONF_NAME])
-                all_failed = True
-                continue
-            repair_following = date_from is not None
+            # A queued date is complete only when every enabled series covers
+            # that specific day. Keep partial provider data out of Recorder.
+            if provider == PROVIDER_IGNITIS and check_day is not None:
+                if _need_retry(dataset, check_day, obj):
+                    _LOGGER.warning(
+                        "Incomplete Ignitis data for %s on %s", obj[CONF_NAME], check_day
+                    )
+                    failed = True
+                    continue
+            repair_following = date_from is not None or retry > 0
             await async_insert_statistics(hass, obj, dataset, repair_following=repair_following)
             if obj.get(CONF_PRICE_ENTITY):
                 await async_insert_cost_statistics(
@@ -372,21 +446,45 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                             hass, signal_stored_updated(entry.entry_id)
                         )
             _LOGGER.info("Import completed for %s", obj[CONF_NAME])
-        if auth_failed or unloaded or hass.is_stopping:
-            return
-        # Range (backfill) imports are user-invoked one-offs — no silent retry.
-        if all_failed and retry < max_retries and date_from is None:
+        complete = not (failed or auth_failed)
+        if unloaded or hass.is_stopping:
+            return False
+        if date_from is not None:
+            if failed and required_day is None:
+                _LOGGER.error("Backfill import failed")
+            return complete
+
+        if not complete:
+            await async_queue_pending_day(target_day)
+        if complete:
+            if retry_cancel:
+                retry_cancel()
+                retry_cancel = None
+            if target_day in pending_days:
+                await get_instance(hass).async_block_till_done()
+                pending_days.discard(target_day)
+                await async_save_pending_days()
+        elif not auth_failed and retry < max_retries:
             retry_at = dt_util.now() + timedelta(seconds=retry_delay)
-            _LOGGER.warning("Fetch failed, will retry at %s (attempt %d/%d)", retry_at.isoformat(), retry + 1, max_retries)
+            _LOGGER.warning(
+                "Fetch failed, will retry at %s (attempt %d/%d)",
+                retry_at.isoformat(), retry + 1, max_retries,
+            )
 
             async def _retry(_now: datetime) -> None:
+                nonlocal retry_cancel
+                retry_cancel = None
                 await async_import_generation(now, retry=retry + 1)
 
-            entry.async_on_unload(async_call_later(hass, retry_delay, _retry))
-        elif all_failed and date_from is None:
+            # A manual refresh may supersede an existing retry timer.
+            if retry_cancel:
+                retry_cancel()
+            retry_cancel = async_call_later(hass, retry_delay, _retry)
+        elif pending_store is not None:
+            _LOGGER.warning("Queued incomplete Ignitis day %s for recovery", target_day)
+        elif not auth_failed:
             _LOGGER.error("Fetch failed, postponing fetch for next day")
-        elif all_failed:
-            _LOGGER.error("Backfill import failed")
+        return complete
 
     daily_import_cancel = None
 
@@ -406,7 +504,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         nonlocal daily_import_cancel
         daily_import_cancel = None
         try:
-            await async_import_generation(now)
+            await async_import_generation(now, recover_pending=True)
         finally:
             # A Recorder or provider error must not leave the account with no
             # next run. Use the current time in case a long job crossed a day.
@@ -418,6 +516,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         unloaded = True
         if daily_import_cancel:
             daily_import_cancel()
+        if retry_cancel:
+            retry_cancel()
 
     schedule_daily_import(dt_util.now())
     entry.async_on_unload(cancel_daily_import)
@@ -489,6 +589,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool
     if not remaining and hass.services.has_service(DOMAIN, SERVICE_IMPORT_NOW):
         hass.services.async_remove(DOMAIN, SERVICE_IMPORT_NOW)
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> None:
+    """Remove the pending-day queue when deleting the Ignitis account."""
+    if entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER) == PROVIDER_IGNITIS:
+        await _pending_days_store(hass, entry).async_remove()
 
 
 async def async_reload_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> None:

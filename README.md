@@ -15,8 +15,9 @@ It supports two data providers, selectable during setup:
   per day at a random time between 05:10 and 07:10 to avoid all installations calling ESO at once.
 - **Ignitis** – signs in with your **Ignitis "Energy Smart" app credentials** (the same email and
   password you use in the Energy Smart app). No mailbox/two-factor step is needed. The daily import
-  runs at 10:30, once the previous day's data is published; if it isn't ready yet, it retries every
-  10 minutes for a while.
+  runs at 10:30 and retries incomplete days every 10 minutes for a while. If a day
+  still fails, it is saved per account and retried on later daily imports for up to
+  30 days, including across Home Assistant restarts.
 
 Keep in mind that providers publish data for the previous day only, so the refresh rate is slow.
 If you wish for real-time statistics - consider using 3rd party meters (like Shelly 3EM) or utilise P1 interface of smart meter.
