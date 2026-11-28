@@ -75,6 +75,11 @@ CONF_OTP_CODE = "code"
 CONF_IMAP_USERNAME = "imap_username"
 CONF_IMAP_PASSWORD = "imap_password"
 
+# The frontend leaves translation-only menu rows blank when its strings are
+# missing or stale. Send labels with the step IDs so the choices stay visible.
+IMAP_CODE_LABEL = "Read codes automatically via IMAP"
+MANUAL_CODE_LABEL = "Enter the email code manually"
+
 
 def _imap_schema(defaults: dict | None = None) -> vol.Schema:
     defaults = defaults or {}
@@ -418,7 +423,8 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         return self.async_show_menu(
-            step_id="eso_2fa", menu_options=["imap", "manual_login"]
+            step_id="eso_2fa",
+            menu_options={"imap": IMAP_CODE_LABEL, "manual_login": MANUAL_CODE_LABEL},
         )
 
     def _manual_credentials(self) -> tuple[str, str]:
@@ -620,7 +626,11 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         # Core dispatches to this step when a menu is resumed without a choice.
         return self.async_show_menu(
-            step_id="reauth_2fa", menu_options=["reauth_confirm", "manual_login"]
+            step_id="reauth_2fa",
+            menu_options={
+                "reauth_confirm": "Update IMAP settings",
+                "manual_login": MANUAL_CODE_LABEL,
+            },
         )
 
     async def async_step_reauth_confirm(
@@ -709,7 +719,11 @@ class ESOOptionsFlow(_ManualTwoFactorFlow, OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         return self.async_show_menu(
-            step_id="eso_2fa", menu_options=["update_imap", "manual_login"]
+            step_id="eso_2fa",
+            menu_options={
+                "update_imap": IMAP_CODE_LABEL,
+                "manual_login": MANUAL_CODE_LABEL,
+            },
         )
 
     async def async_step_update_imap(
