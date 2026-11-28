@@ -95,6 +95,7 @@ class ESORuntimeData:
     async_import: Callable[[datetime], Awaitable[None]]
     # Latest storage-bank series per object id: {"YYYY-MM": kWh at month end}
     stored: dict[str, dict[str, float]] = field(default_factory=dict)
+    ignitis_balances: dict[str, float] = field(default_factory=dict)
 
 
 type ESOConfigEntry = ConfigEntry[ESORuntimeData]
@@ -304,6 +305,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 all_failed = True
                 continue
             dataset = client.get_dataset(obj[CONF_ID])
+            if (
+                provider == PROVIDER_IGNITIS
+                and date_from is None
+                and dataset
+                and (obj.get(CONF_RETURNED) or obj.get(CONF_EXPORT_BALANCE))
+            ):
+                balance = dataset.get(EXPORT_BALANCE_KEY)
+                if balance is not None:
+                    entry.runtime_data.ignitis_balances[obj[CONF_ID]] = balance
+                    async_dispatcher_send(hass, signal_stored_updated(entry.entry_id))
             target_day = (now - timedelta(days=1)).date()
             # Only the daily run can be incomplete because yesterday's data is
             # not published yet; a backfill spans days that are already closed.

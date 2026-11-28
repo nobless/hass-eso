@@ -4,6 +4,7 @@ import time
 import uuid
 from collections import Counter
 from datetime import date, datetime, timedelta
+from math import isfinite
 
 import requests
 
@@ -362,7 +363,15 @@ class IgnitisClient:
         result: dict = {POWER_CONSUMED: {}, POWER_RETURNED: {}, EXPORT_BALANCE_KEY: None}
         export = dataset.get("exportBalance")
         if isinstance(export, dict) and export.get("balance") is not None:
-            result[EXPORT_BALANCE_KEY] = export["balance"]
+            try:
+                balance = float(export["balance"])
+            except (TypeError, ValueError, OverflowError):
+                _LOGGER.warning("Ignitis returned an invalid export balance")
+            else:
+                if isfinite(balance):
+                    result[EXPORT_BALANCE_KEY] = balance
+                else:
+                    _LOGGER.warning("Ignitis returned a non-finite export balance")
         for record in dataset.get("data", []):
             try:
                 timestamp = datetime.strptime(

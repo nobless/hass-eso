@@ -1,11 +1,11 @@
-"""Sensor exposing the official ESO storage-bank ("pasaugojimas") balance.
+"""Expose the stored-energy balance reported by ESO or Ignitis.
 
-The value comes straight from the portal's "Rodyti sukauptos energijos
+The ESO value comes from the portal's "Rodyti sukauptos energijos
 kiekį" monthly series (see ESOClient.fetch_stored): the balance at the end
 of the last closed month of the current bank year (Apr 1 – Mar 31). The
 still-open month is always reported as 0 by ESO, so it is ignored; months
 from a previous bank year are ignored too because that credit burned on
-March 31.
+March 31. Ignitis reports the current balance without a monthly series.
 """
 
 import logging
@@ -22,10 +22,11 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_EXPORT_BALANCE,
     CONF_PROVIDER,
     CONF_RETURNED,
     DEFAULT_PROVIDER,
-    PROVIDER_ESO,
+    PROVIDER_IGNITIS,
     SUBENTRY_TYPE_OBJECT,
     signal_stored_updated,
 )
@@ -34,23 +35,24 @@ _LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> None:
-    """Add a storage-bank sensor for each ESO object that exports to the grid."""
-    if entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER) != PROVIDER_ESO:
-        return
-
+    """Add a stored-energy sensor for objects that track a balance."""
+    is_ignitis = entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER) == PROVIDER_IGNITIS
     for subentry in entry.subentries.values():
         if subentry.subentry_type != SUBENTRY_TYPE_OBJECT:
             continue
-        if not subentry.data.get(CONF_RETURNED):
+        if not (
+            subentry.data.get(CONF_RETURNED)
+            or (is_ignitis and subentry.data.get(CONF_EXPORT_BALANCE))
+        ):
             continue
         async_add_entities(
-            [ESOStoredBankSensor(entry, subentry)],
+            [ESOStoredBankSensor(entry, subentry, is_ignitis)],
             config_subentry_id=subentry.subentry_id,
         )
 
 
 class ESOStoredBankSensor(RestoreSensor):
-    """Official storage-bank balance for one metering object."""
+    """Stored-energy balance for one metering object."""
 
     _attr_should_poll = False
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
@@ -58,12 +60,14 @@ class ESOStoredBankSensor(RestoreSensor):
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_icon = "mdi:bank"
 
-    def __init__(self, entry, subentry: ConfigSubentry) -> None:
+    def __init__(self, entry, subentry: ConfigSubentry, is_ignitis: bool) -> None:
         self._entry = entry
+        self._is_ignitis = is_ignitis
         self._obj_id: str = subentry.data[CONF_ID]
         self._obj_name: str = subentry.data.get(CONF_NAME, self._obj_id)
         self._attr_unique_id = f"{self._obj_id}_stored_bank"
-        self._attr_name = f"ESO stored energy {self._obj_id}"
+        provider_name = "Ignitis" if is_ignitis else "ESO"
+        self._attr_name = f"{provider_name} stored energy {self._obj_id}"
         self._attr_extra_state_attributes = {}
 
     async def async_added_to_hass(self) -> None:
@@ -89,6 +93,13 @@ class ESOStoredBankSensor(RestoreSensor):
 
     @callback
     def _handle_update(self) -> None:
+        if self._is_ignitis:
+            balance = self._entry.runtime_data.ignitis_balances.get(self._obj_id)
+            if balance is not None:
+                self._attr_native_value = balance
+                self.async_write_ha_state()
+            return
+
         series = self._entry.runtime_data.stored.get(self._obj_id)
         if not series:
             return

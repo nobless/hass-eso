@@ -125,7 +125,7 @@ Each object (metering point) exposes the following settings via **Reconfigure**:
 
 ### Stored energy (storage bank) sensor
 
-For objects with **returned** enabled, the integration creates a
+For ESO objects with **returned** enabled, the integration creates a
 `sensor.eso_stored_energy_<object_id>` entity with the official storage-bank
 ("pasaugojimas") balance from the self-service portal — the same number the
 portal shows under *Rodyti sukauptos energijos kiekį*.
@@ -137,6 +137,12 @@ attribute. Note that the bank never goes below zero: a deficit month (imported
 more than exported) drains it at most to 0, so a running `returned − consumed`
 sum can understate the real balance. The sensor refreshes together with the
 daily import and keeps its last value across restarts.
+
+For Ignitis objects with **returned** or **export_balance** enabled, the
+stored-energy sensor shows the current balance (kWh) reported by Energy Smart.
+It refreshes on daily and on-demand imports without a date range and retains the
+last known value across restarts. The **export_balance** option also enables
+separate Recorder statistics for the balance.
 
 ### Example with cost calculation
 
