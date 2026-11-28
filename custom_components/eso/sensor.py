@@ -21,13 +21,23 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_RETURNED, SUBENTRY_TYPE_OBJECT, signal_stored_updated
+from .const import (
+    CONF_PROVIDER,
+    CONF_RETURNED,
+    DEFAULT_PROVIDER,
+    PROVIDER_ESO,
+    SUBENTRY_TYPE_OBJECT,
+    signal_stored_updated,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> None:
-    """Add a bank sensor for every object that exports to the grid."""
+    """Add a storage-bank sensor for each ESO object that exports to the grid."""
+    if entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER) != PROVIDER_ESO:
+        return
+
     for subentry in entry.subentries.values():
         if subentry.subentry_type != SUBENTRY_TYPE_OBJECT:
             continue
