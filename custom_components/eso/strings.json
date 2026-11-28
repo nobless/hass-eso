@@ -17,14 +17,14 @@
       },
       "ignitis_auth": {
         "title": "Ignitis login method",
-        "description": "Choose how Home Assistant signs in to the Ignitis account {username}. Try \"Direct\" first. If it reports invalid credentials even though they are correct, switch to \"Self sign portal\", which reproduces the login the mobile app performs.",
+        "description": "Choose how Home Assistant signs in to the Ignitis account {username}. It uses the password from the Account step. Try \"Direct\" first. If it reports invalid credentials even though they are correct, switch to \"Self sign portal\", which reproduces the login the mobile app performs.",
         "data": {
           "auth_type": "Login method",
           "password": "Password"
         },
         "data_description": {
           "auth_type": "Direct posts your credentials to the Energy Smart API. Self sign portal goes through e.ignitis.lt like the mobile app does.",
-          "password": "Your Ignitis account password. It is verified with the selected login method before continuing."
+          "password": "Leave blank to keep the password you already entered, or enter a corrected password."
         }
       },
       "imap": {

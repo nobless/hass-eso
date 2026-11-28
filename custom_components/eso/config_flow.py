@@ -372,16 +372,11 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
     async def async_step_ignitis_auth(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Pick the Ignitis login method, then verify the credentials.
-
-        Validity depends on the (credentials, method) pair, so errors land here
-        rather than on the account step. Only the method selection is carried
-        over on a retry; the password has to be entered again each time.
-        """
+        """Verify the account password with the selected Ignitis login method."""
         errors: dict[str, str] = {}
         if user_input is not None:
             self._auth_type = user_input[CONF_AUTH_TYPE]
-            self._password = user_input[CONF_PASSWORD]
+            self._password = user_input.get(CONF_PASSWORD) or self._password
             client = _make_client(
                 self.hass,
                 self._provider,
@@ -400,21 +395,21 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
                     return await self.async_step_objects()
                 errors["base"] = "invalid_auth"
 
+        return self._show_ignitis_auth_form(errors)
+
+    def _show_ignitis_auth_form(self, errors: dict[str, str]) -> ConfigFlowResult:
+        schema = vol.Schema(
+            {vol.Required(CONF_AUTH_TYPE, default=self._auth_type): _auth_type_selector()}
+        )
+        if errors.get("base") == "invalid_auth":
+            # A retry can use another login method with the same password.
+            # Provide a blank field only when the credentials might need correcting.
+            schema = schema.extend({vol.Optional(CONF_PASSWORD): str})
         return self.async_show_form(
             step_id="ignitis_auth",
-            data_schema=self._ignitis_auth_schema(),
+            data_schema=schema,
             errors=errors,
             description_placeholders={"username": self._username},
-        )
-
-    def _ignitis_auth_schema(self) -> vol.Schema:
-        return vol.Schema(
-            {
-                vol.Required(
-                    CONF_AUTH_TYPE, default=self._auth_type
-                ): _auth_type_selector(),
-                vol.Required(CONF_PASSWORD): str,
-            }
         )
 
     # ---- step 2: ESO two-factor -------------------------------------------
@@ -501,12 +496,7 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
             if errors:
                 # Back to the step that owns the failing setting.
                 if self._provider == PROVIDER_IGNITIS:
-                    return self.async_show_form(
-                        step_id="ignitis_auth",
-                        data_schema=self._ignitis_auth_schema(),
-                        errors=errors,
-                        description_placeholders={"username": self._username},
-                    )
+                    return self._show_ignitis_auth_form(errors)
                 return self.async_show_form(
                     step_id="imap", data_schema=_imap_schema(), errors=errors
                 )
