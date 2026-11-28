@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import random
 from collections.abc import Awaitable, Callable
@@ -263,15 +264,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
     )
     max_retries = IGNITIS_MAX_RETRIES if provider == PROVIDER_IGNITIS else 1
 
+    import_lock = asyncio.Lock()
+    unloaded = False
+
     async def async_import_generation(
         now: datetime,
         retry: int = 0,
         date_from: datetime | None = None,
         date_to: datetime | None = None,
     ) -> None:
-        if hass.is_stopping:
-            _LOGGER.debug("HA is stopping, skipping generation import")
-            return
+        # Login mutates the HTTP session and clears the dataset. Keep scheduled,
+        # retry and manual jobs from sharing either object at the same time.
+        async with import_lock:
+            if not unloaded and not hass.is_stopping:
+                await _async_import_generation(now, retry, date_from, date_to)
+
+    async def _async_import_generation(
+        now: datetime,
+        retry: int = 0,
+        date_from: datetime | None = None,
+        date_to: datetime | None = None,
+    ) -> None:
         objects = _entry_objects(entry)
         all_failed = False
         auth_failed = False
@@ -284,7 +297,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         except Exception as err:
             _LOGGER.error("%s login error: %s", provider.upper(), err)
             all_failed = True
-        for obj in objects if not auth_failed else []:
+        # Fetching after a failed login can reuse credentials from an earlier run.
+        for obj in objects if not (auth_failed or all_failed) else []:
             _LOGGER.info("Fetching %s dataset [%s]", provider.upper(), obj[CONF_NAME])
             try:
                 if date_from is not None:
@@ -353,7 +367,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                             hass, signal_stored_updated(entry.entry_id)
                         )
             _LOGGER.info("Import completed for %s", obj[CONF_NAME])
-        if auth_failed:
+        if auth_failed or unloaded or hass.is_stopping:
             return
         # Range (backfill) imports are user-invoked one-offs — no silent retry.
         if all_failed and retry < max_retries and date_from is None:
@@ -386,12 +400,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
     async def async_run_scheduled_import(now: datetime) -> None:
         nonlocal daily_import_cancel
         daily_import_cancel = None
-        await async_import_generation(now)
-        if not hass.is_stopping:
-            schedule_daily_import(now)
+        try:
+            await async_import_generation(now)
+        finally:
+            # A Recorder or provider error must not leave the account with no
+            # next run. Use the current time in case a long job crossed a day.
+            if not unloaded and not hass.is_stopping:
+                schedule_daily_import(dt_util.now())
+
+    def cancel_daily_import() -> None:
+        nonlocal unloaded
+        unloaded = True
+        if daily_import_cancel:
+            daily_import_cancel()
 
     schedule_daily_import(dt_util.now())
-    entry.async_on_unload(lambda: daily_import_cancel and daily_import_cancel())
+    entry.async_on_unload(cancel_daily_import)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
 
     entry.runtime_data = ESORuntimeData(

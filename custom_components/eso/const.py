@@ -5,6 +5,10 @@ DOMAIN = "eso"
 # Local timezone all provider timestamps are expressed in
 TIMEZONE = "Europe/Vilnius"
 
+# A stalled provider request must release the account import lock eventually.
+HTTP_TIMEOUT = (10, 30)  # connect and read timeouts in seconds
+IMAP_TIMEOUT = 15
+
 # Account configuration
 CONF_OBJECTS = "objects"
 CONF_CONSUMED = "consumed"

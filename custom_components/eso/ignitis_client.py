@@ -12,6 +12,7 @@ from .const import (
     AUTH_TYPE_SSO,
     DEFAULT_AUTH_TYPE,
     EXPORT_BALANCE_KEY,
+    HTTP_TIMEOUT,
     IGNITIS_RANGE_CHUNK_DAYS,
     POWER_CONSUMED,
     POWER_RETURNED,
@@ -79,6 +80,7 @@ class IgnitisClient:
                 headers={
                     "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
                 },
+                timeout=HTTP_TIMEOUT,
             )
         except requests.exceptions.RequestException as e:
             _LOGGER.error("Ignitis login error: %s", e)
@@ -125,6 +127,7 @@ class IgnitisClient:
             page = self.session.get(
                 SSO_LOGIN_PAGE,
                 params={"token": ticket, "callBackURL": callback},
+                timeout=HTTP_TIMEOUT,
             )
             page.raise_for_status()
         except requests.exceptions.RequestException as e:
@@ -149,6 +152,7 @@ class IgnitisClient:
             auth = self.session.post(
                 post_url,
                 data={"Email": self.username, "Password": self.password},
+                timeout=HTTP_TIMEOUT,
             )
             auth.raise_for_status()
         except requests.exceptions.RequestException as e:
@@ -169,6 +173,7 @@ class IgnitisClient:
             response = self.session.post(
                 SSO_EXTERNAL_LOGIN,
                 params={"provider": "IGNITIS", "ticket": ticket},
+                timeout=HTTP_TIMEOUT,
             )
             if response.status_code in (401, 403):
                 raise ESOAuthError("Ignitis refused to exchange the SSO ticket")
@@ -232,6 +237,7 @@ class IgnitisClient:
                 GENERATION_URL.replace("{object}", obj),
                 params=params,
                 headers=headers,
+                timeout=HTTP_TIMEOUT,
             )
             if response.status_code in (401, 403):
                 raise ESOAuthError("Ignitis rejected the API token")

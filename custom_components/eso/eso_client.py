@@ -8,6 +8,7 @@ from email.header import decode_header
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import requests
+from .const import HTTP_TIMEOUT, IMAP_TIMEOUT
 from .form_parser import FormParser
 from .objects_parser import (
     SelectObjectsParser,
@@ -130,6 +131,7 @@ class ESOClient:
                     "form_id": "user_login_form",
                 },
                 allow_redirects=True,
+                timeout=HTTP_TIMEOUT,
             )
             response.raise_for_status()
         except requests.exceptions.RequestException as e:
@@ -156,7 +158,7 @@ class ESOClient:
         if self.form_parser.get("form_id") != CONSUMPTION_FORM_ID:
             raise ESOAuthError("Login did not reach the consumption page")
         try:
-            response = self.session.get(LOGIN_URL, allow_redirects=True)
+            response = self.session.get(LOGIN_URL, allow_redirects=True, timeout=HTTP_TIMEOUT)
             response.raise_for_status()
         except requests.exceptions.RequestException as e:
             raise ESOConnectionError(str(e)) from e
@@ -185,7 +187,7 @@ class ESOClient:
 
     def _load_consumption_form(self) -> bool:
         self.form_parser = FormParser()
-        response = self.session.get(LOGIN_URL, allow_redirects=True)
+        response = self.session.get(LOGIN_URL, allow_redirects=True, timeout=HTTP_TIMEOUT)
         response.raise_for_status()
         self.cookies = requests.utils.dict_from_cookiejar(self.session.cookies)
         self._last_page_html = response.text
@@ -206,7 +208,8 @@ class ESOClient:
         if not match:
             try:
                 page = self.session.get(
-                    BASE_URL + "/access-rights", allow_redirects=True
+                    BASE_URL + "/access-rights", allow_redirects=True,
+                    timeout=HTTP_TIMEOUT,
                 )
                 page.raise_for_status()
             except requests.exceptions.RequestException as err:
@@ -225,7 +228,7 @@ class ESOClient:
             " (access right %s)",
             match.group(1),
         )
-        response = self.session.get(url, allow_redirects=True)
+        response = self.session.get(url, allow_redirects=True, timeout=HTTP_TIMEOUT)
         response.raise_for_status()
         return True
 
@@ -241,6 +244,7 @@ class ESOClient:
                 "form_id": "user_login_form",
             },
             allow_redirects=True,
+            timeout=HTTP_TIMEOUT,
         )
         response.raise_for_status()
         if "/user/login/tfa/" not in response.url:
@@ -268,6 +272,7 @@ class ESOClient:
                 "form_id": TFA_FORM_ID,
             },
             allow_redirects=True,
+            timeout=HTTP_TIMEOUT,
         )
         submit.raise_for_status()
         _LOGGER.debug("ESO: TFA Submit response URL: %s", submit.url)
@@ -310,7 +315,7 @@ class ESOClient:
         return None
 
     def _poll_imap_once(self, cfg: dict, min_time: datetime) -> str | None:
-        conn = imaplib.IMAP4_SSL(cfg["host"], cfg.get("port", 993))
+        conn = imaplib.IMAP4_SSL(cfg["host"], cfg.get("port", 993), timeout=IMAP_TIMEOUT)
         try:
             conn.login(cfg["username"], cfg["password"])
             conn.select(cfg.get("folder", "INBOX"))
@@ -486,7 +491,8 @@ class ESOClient:
                 data=data,
                 headers=headers,
                 cookies=self.cookies,
-                allow_redirects=False
+                allow_redirects=False,
+                timeout=HTTP_TIMEOUT,
             )
             response.raise_for_status()
             _LOGGER.debug(f"Got fetch response: {response.text}")
