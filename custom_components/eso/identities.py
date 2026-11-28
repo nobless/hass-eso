@@ -11,12 +11,33 @@ from homeassistant.const import CONF_ID, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
-from .const import CONF_PROVIDER, DEFAULT_PROVIDER, DOMAIN, SUBENTRY_TYPE_OBJECT
+from .const import (
+    CONF_CONSUMED,
+    CONF_COST,
+    CONF_EXPORT_BALANCE,
+    CONF_PROVIDER,
+    CONF_RETURNED,
+    DEFAULT_PROVIDER,
+    DOMAIN,
+    SUBENTRY_TYPE_OBJECT,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _STORAGE_KEY = f"{DOMAIN}.object_ids"
 _STORAGE_LOCK = f"{_STORAGE_KEY}.lock"
 _LEGACY_ID = re.compile(r"[a-z0-9_]{1,180}")
+_METRICS = (
+    CONF_CONSUMED,
+    CONF_RETURNED,
+    CONF_EXPORT_BALANCE,
+    CONF_COST,
+    f"{CONF_COST}_{CONF_CONSUMED}",
+    f"{CONF_COST}_{CONF_RETURNED}",
+)
+
+
+def _statistic_suffixes(object_id: str) -> set[str]:
+    return {f"{metric}_{object_id}" for metric in _METRICS}
 
 
 def _identity(entry: ConfigEntry, object_id: str) -> str:
@@ -32,7 +53,7 @@ async def async_reserve_object_ids(hass: HomeAssistant, entry: ConfigEntry) -> d
     async with hass.data.setdefault(_STORAGE_LOCK, asyncio.Lock()):
         store = Store[dict[str, str]](hass, 1, _STORAGE_KEY)
         reserved = await store.async_load() or {}
-        used = set(reserved.values())
+        used = {suffix for object_id in reserved.values() for suffix in _statistic_suffixes(object_id)}
         changed = False
         # Load order can vary after a restart. Reserve IDs across all configured
         # accounts in creation order so an existing owner keeps its legacy ID.
@@ -49,17 +70,17 @@ async def async_reserve_object_ids(hass: HomeAssistant, entry: ConfigEntry) -> d
                 if identity in reserved:
                     continue
                 storage_id = object_id
-                if not _LEGACY_ID.fullmatch(object_id) or object_id in used:
+                if not _LEGACY_ID.fullmatch(object_id) or used & _statistic_suffixes(object_id):
                     storage_id = f"object_{identity}"
                     # A raw provider ID can itself look like a reserved ID.
-                    while storage_id in used:
+                    while used & _statistic_suffixes(storage_id):
                         storage_id = f"object_{sha256(storage_id.encode()).hexdigest()}"
                     _LOGGER.warning(
                         "Account %s: allocated a separate statistics and sensor ID for object %s (%s)",
                         account.entry_id, object_id, storage_id,
                     )
                 reserved[identity] = storage_id
-                used.add(storage_id)
+                used.update(_statistic_suffixes(storage_id))
                 changed = True
         if changed:
             # Keep reservations after removing an entry: old statistics and

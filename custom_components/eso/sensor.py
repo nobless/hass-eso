@@ -40,6 +40,8 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> N
     for subentry in entry.subentries.values():
         if subentry.subentry_type != SUBENTRY_TYPE_OBJECT:
             continue
+        if subentry.data[CONF_ID] not in entry.runtime_data.object_ids:
+            continue  # A newly added subentry gets its ID on reload.
         if not (
             subentry.data.get(CONF_RETURNED)
             or (is_ignitis and subentry.data.get(CONF_EXPORT_BALANCE))

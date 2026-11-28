@@ -368,8 +368,7 @@ class ESOClient:
             return None
         otp = self._fetch_otp(login_started, *watermark)
         if otp is None:
-            _LOGGER.error("ESO: did not receive a 2FA code via IMAP in time")
-            return None
+            raise ESOTwoFactorError("Timed out waiting for the ESO email code")
         uid, code = otp
         self._post_otp(*challenge, code)
         return watermark[0], uid

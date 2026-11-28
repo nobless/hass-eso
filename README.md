@@ -231,9 +231,10 @@ A backfill imports the energy (and cost) series only. The **export balance** is 
 providers report just the balance as it stands today and no history for it — recording it during a
 backfill would file today's balance under a past hour.
 
-Backfill imports are one-offs: unlike the daily run they are not retried automatically if a fetch
-fails. A backfill that ends up short logs an error naming the days it is missing, so re-run the
-service for those.
+An on-demand import reports an error if an account could not import all
+requested hourly data. A partial backfill still writes its valid readings.
+Check the ESO integration logs for the affected account, object and dates,
+then rerun the backfill for those dates.
 
 Backfills also recalculate the cumulative energy and cost totals after the
 imported range, using the hourly amounts already saved in Recorder. This

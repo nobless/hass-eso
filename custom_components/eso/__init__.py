@@ -94,6 +94,7 @@ from .eso_client import (
 from .identities import async_reserve_object_ids
 from .ignitis_client import IgnitisClient
 from .meter_time import METER_TIMEZONE, day_start, hourly_timestamps, utc_hour
+from .readings import finite_reading
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -316,7 +317,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
     pending_store = _pending_days_store(hass, entry) if provider == PROVIDER_IGNITIS else None
     pending_days: set[date] = set()
     last_attempted_day: date | None = None
-    if pending_store is not None:
+    recovery_loaded = False
+
+    async def async_load_pending_days() -> None:
+        nonlocal pending_days, last_attempted_day, recovery_loaded
+        if pending_store is None or recovery_loaded:
+            return
+        # Read under the import lock so reload cannot pick up state from
+        # before the previous task's last Recorder or storage write.
         recovery = await pending_store.async_load()
         # Older installations stored only the list of missed dates.
         raw_pending = recovery if isinstance(recovery, list) else (recovery or {}).get("pending_days", [])
@@ -325,6 +333,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             last_attempted_day = _parse_stored_day(recovery.get("last_attempted_day"))
         if last_attempted_day is None:
             last_attempted_day = max(pending_days, default=None)
+        recovery_loaded = True
 
     async def async_save_pending_days() -> None:
         if pending_store is not None and not unloaded:
@@ -396,6 +405,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 # External statistics are queued asynchronously. A new import
                 # must read the previous import's committed sums as its anchor.
                 await get_instance(hass).async_block_till_done()
+                await async_load_pending_days()
                 if date_from is None and retry == 0:
                     await async_track_ignitis_day(now)
                 if recover_pending and pending_days:
@@ -822,7 +832,7 @@ async def _async_get_statistics(
             ts = row["start"]
             if ts in generation_data:
                 continue
-            if (value := row.get("state")) is None:
+            if (value := finite_reading(row.get("state"))) is None:
                 # Without the original per-hour amount we cannot safely
                 # rebuild the running sum across this row.
                 raise ValueError(f"Cannot rebuild {statistic_id}: missing state at {utc_hour(ts)}")
@@ -834,6 +844,8 @@ async def _async_get_statistics(
     statistics: list[StatisticData] = []
     for ts, amount in sorted(generation_data.items()):
         sum_ += amount
+        if not isfinite(sum_):
+            raise ValueError(f"Non-finite cumulative total for {metadata['statistic_id']} at {utc_hour(ts)}")
         statistics.append(StatisticData(start=utc_hour(ts), state=amount, sum=sum_))
     return statistics
 
@@ -882,7 +894,11 @@ async def get_previous_sum(
     if not rows:
         _LOGGER.debug("No history sum found")
         return 0.0
-    sum_ = rows[-1].get("sum") or 0.0
+    if (sum_ := finite_reading(rows[-1].get("sum"))) is None:
+        raise ValueError(
+            f"Cannot extend {statistic_id}: previous sum is invalid. "
+            "Backfill starting at or before the affected hour."
+        )
     return sum_
 
 
