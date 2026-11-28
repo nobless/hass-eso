@@ -274,6 +274,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         # retry and manual jobs from sharing either object at the same time.
         async with import_lock:
             if not unloaded and not hass.is_stopping:
+                # External statistics are queued asynchronously. A new import
+                # must read the previous import's committed sums as its anchor.
+                await get_instance(hass).async_block_till_done()
                 await _async_import_generation(now, retry, date_from, date_to)
 
     async def _async_import_generation(
@@ -337,11 +340,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 _LOGGER.warning("Received incomplete data for %s, will retry later", obj[CONF_NAME])
                 all_failed = True
                 continue
-            await async_insert_statistics(hass, obj, dataset)
+            repair_following = date_from is not None
+            await async_insert_statistics(hass, obj, dataset, repair_following=repair_following)
             if obj.get(CONF_PRICE_ENTITY):
-                await async_insert_cost_statistics(hass, obj, dataset)
+                await async_insert_cost_statistics(
+                    hass, obj, dataset, repair_following=repair_following
+                )
             elif obj.get(CONF_FIXED_PRICE) is not None:
-                await async_insert_fixed_price_cost_statistics(hass, obj, dataset)
+                await async_insert_fixed_price_cost_statistics(
+                    hass, obj, dataset, repair_following=repair_following
+                )
             # Providers report the balance as it stands now, with no history, so
             # a backfill must not record it: it would land at the end of the
             # requested range and claim today's balance for that past hour.
@@ -489,7 +497,11 @@ async def async_reload_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> None
 
 
 async def async_insert_statistics(
-    hass: HomeAssistant, obj: dict, dataset: dict
+    hass: HomeAssistant,
+    obj: dict,
+    dataset: dict,
+    *,
+    repair_following: bool = False,
 ) -> None:
     for data_type in [CONF_CONSUMED, CONF_RETURNED]:
         if obj.get(data_type) is False:
@@ -501,6 +513,8 @@ async def async_insert_statistics(
             _LOGGER.error("Received empty generation data for %s", statistic_id)
             continue
         generation_data = dataset[mapped_consumption_type]
+        if not generation_data:
+            continue
         _LOGGER.debug("Received data for %s: %s", statistic_id, generation_data)
         metadata = StatisticMetaData(
             has_sum=True,
@@ -512,7 +526,9 @@ async def async_insert_statistics(
             unit_class="energy",
         )
         _LOGGER.debug("Preparing long-term statistics for %s", statistic_id)
-        statistics = await _async_get_statistics(hass, metadata, generation_data)
+        statistics = await _async_get_statistics(
+            hass, metadata, generation_data, repair_following=repair_following
+        )
         _LOGGER.debug("Generated statistics for %s: %s", statistic_id, statistics)
         async_add_external_statistics(hass, metadata, statistics)
 
@@ -521,21 +537,42 @@ async def _async_get_statistics(
     hass: HomeAssistant,
     metadata: StatisticMetaData,
     generation_data: dict,
+    *,
+    repair_following: bool = False,
 ) -> list[StatisticData]:
-    statistics: list[StatisticData] = []
-    sum_ = None
-    for ts, kwh in sorted(generation_data.items()):
-        dt_object = utc_hour(ts)
-        if sum_ is None:
-            sum_ = await get_previous_sum(hass, metadata, dt_object)
-        sum_ += kwh
-        statistics.append(
-            StatisticData(
-                start=dt_object,
-                state=kwh,
-                sum=sum_,
-            )
+    if not generation_data:
+        return []
+    start = utc_hour(min(generation_data))
+    if repair_following:
+        statistic_id = metadata["statistic_id"]
+        recorded = await get_instance(hass).async_add_executor_job(
+            statistics_during_period,
+            hass,
+            start,
+            None,
+            {statistic_id},
+            "hour",
+            None,
+            {"state"},
         )
+        generation_data = dict(generation_data)
+        for row in recorded.get(statistic_id, []):
+            ts = row["start"]
+            if ts in generation_data:
+                continue
+            if (value := row.get("state")) is None:
+                # Without the original per-hour amount we cannot safely
+                # rebuild the running sum across this row.
+                raise ValueError(f"Cannot rebuild {statistic_id}: missing state at {utc_hour(ts)}")
+            # A past correction changes all subsequent sums. Reuse their
+            # existing hourly amounts and let newly fetched amounts win.
+            generation_data[ts] = value
+
+    sum_ = await get_previous_sum(hass, metadata, start)
+    statistics: list[StatisticData] = []
+    for ts, amount in sorted(generation_data.items()):
+        sum_ += amount
+        statistics.append(StatisticData(start=utc_hour(ts), state=amount, sum=sum_))
     return statistics
 
 
@@ -567,7 +604,19 @@ async def get_previous_sum(
         None,
         {"sum"},
     )
-    rows = stat.get(statistic_id) if stat else None
+    rows = stat.get(statistic_id, [])
+    if not rows:
+        older = await get_instance(hass).async_add_executor_job(
+            statistics_during_period,
+            hass,
+            utc_hour(0),
+            start,
+            {statistic_id},
+            "hour",
+            None,
+            {"sum"},
+        )
+        rows = older.get(statistic_id, [])
     if not rows:
         _LOGGER.debug("No history sum found")
         return 0.0
@@ -580,6 +629,8 @@ async def async_insert_cost_statistics(
     hass: HomeAssistant,
     obj: dict,
     consumption_dataset: dict,
+    *,
+    repair_following: bool = False,
 ) -> None:
     if obj.get(CONF_CONSUMED) is False:
         return
@@ -606,6 +657,7 @@ async def async_insert_cost_statistics(
         f"{obj[CONF_NAME]} ({CONF_COST})",
         priced_series,
         prices.__getitem__,
+        repair_following=repair_following,
     )
 
 
@@ -613,6 +665,8 @@ async def async_insert_fixed_price_cost_statistics(
     hass: HomeAssistant,
     obj: dict,
     consumption_dataset: dict,
+    *,
+    repair_following: bool = False,
 ) -> None:
     fixed_price = obj.get(CONF_FIXED_PRICE)
     if fixed_price is None:
@@ -634,6 +688,7 @@ async def async_insert_fixed_price_cost_statistics(
             f"{obj[CONF_NAME]} {data_type} ({CONF_COST})",
             series,
             price_for,
+            repair_following=repair_following,
         )
 
 
@@ -644,6 +699,8 @@ async def _async_insert_cost_series(
     name: str,
     series: dict,
     price_for: Callable[[float], float],
+    *,
+    repair_following: bool,
 ) -> None:
     cost_metadata = StatisticMetaData(
         has_sum=True,
@@ -655,7 +712,9 @@ async def _async_insert_cost_series(
         unit_class=None,
     )
     costs = {ts: round(kwh * price_for(ts), 5) for ts, kwh in series.items()}
-    cost_stats = await _async_get_statistics(hass, cost_metadata, costs)
+    cost_stats = await _async_get_statistics(
+        hass, cost_metadata, costs, repair_following=repair_following
+    )
     _LOGGER.debug(
         "Generated cost statistics for %s: %s",
         statistic_id,

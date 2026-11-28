@@ -207,11 +207,9 @@ Backfill imports are one-offs: unlike the daily run they are not retried automat
 fails. A backfill that ends up short logs an error naming the days it is missing, so re-run the
 service for those.
 
-One caveat on ordering: Home Assistant stores a running total per hour, and an import continues the
-total from the last hour before the range it writes. Statistics that already exist *after* the
-imported range keep their old totals, so filling a gap that sits before data you already have leaves
-a seam at the join — usually a one-off spike or a flat hour in the energy dashboard. To avoid it,
-end the range at today (`date_from` only) so everything after the gap is rewritten too.
+Backfills also recalculate the cumulative energy and cost totals after the
+imported range, using the hourly amounts already saved in Recorder. This
+lets you fill a past gap without re-fetching every later day from the provider.
 
 ```yaml
 action: eso.import_now
