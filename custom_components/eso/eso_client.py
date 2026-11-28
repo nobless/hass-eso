@@ -577,13 +577,11 @@ class ESOClient:
         date: datetime,
         date_range: tuple[datetime, datetime] | None = None,
         stored: bool = False,
-    ) -> dict:
-        if not self.cookies:
-            _LOGGER.error("Cookies are empty. Check your credentials.")
-            return {}
-        if self.form_parser.get("form_id") != CONSUMPTION_FORM_ID:
-            _LOGGER.error("Form ID not found. Check your credentials OR login to ESO and confirm contact information.")
-            return {}
+    ) -> list:
+        if not self.cookies or self.form_parser.get("form_id") != CONSUMPTION_FORM_ID:
+            if self.manual_2fa:
+                raise ESOManualCodeRequired("ESO session is missing its consumption form")
+            raise ESOConnectionError("ESO session is missing its consumption form")
         headers = {
             "Accept": "application/json",
             "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
@@ -631,14 +629,17 @@ class ESOClient:
                 timeout=HTTP_TIMEOUT,
             )
             # The portal can expire the session between login and the AJAX fetch.
-            if self.manual_2fa and (response.is_redirect or response.status_code == 401):
-                raise ESOManualCodeRequired("ESO session expired while fetching data")
+            if response.is_redirect or response.status_code == 401:
+                if self.manual_2fa:
+                    raise ESOManualCodeRequired("ESO session expired while fetching data")
+                raise ESOConnectionError("ESO session expired while fetching data")
             response.raise_for_status()
-            _LOGGER.debug(f"Got fetch response: {response.text}")
-            return response.json()
-        except requests.exceptions.RequestException as e:
-            _LOGGER.error(f"ESO fetch error: {e}")
-            return {}
+            result = response.json()
+        except requests.exceptions.RequestException as err:
+            raise ESOConnectionError("ESO consumption request failed") from err
+        if not isinstance(result, list) or not result:
+            raise ESOConnectionError("ESO returned no consumption data")
+        return result
 
     def fetch_dataset(self, obj: str, date: datetime) -> dict | None:
         if obj in self.dataset:
@@ -660,7 +661,10 @@ class ESOClient:
         start = date_from
         while start <= date_to:
             end = min(start + timedelta(days=89), date_to)
-            self._merge_response(obj, self.fetch(obj, end, date_range=(start, end)))
+            try:
+                self._merge_response(obj, self.fetch(obj, end, date_range=(start, end)))
+            except ESOConnectionError as err:
+                _LOGGER.warning("ESO object %s: could not fetch %s to %s (%s)", obj, start.date(), end.date(), err)
             start = end + timedelta(days=1)
             if start <= date_to:
                 time.sleep(1)
@@ -668,7 +672,7 @@ class ESOClient:
             self.dataset[obj][consumption_type] = dict(sorted(series.items()))
         return self.dataset[obj]
 
-    def _merge_response(self, obj: str, data: dict) -> None:
+    def _merge_response(self, obj: str, data: list) -> None:
         for d in data:
             if d.get("command") == "update_build_id":
                 self.form_parser.set("form_build_id", d["new"])

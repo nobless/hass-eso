@@ -103,7 +103,7 @@ class ESORuntimeData:
     """Runtime data stored on the config entry."""
 
     client: ESOClient | IgnitisClient
-    async_import: Callable[[datetime], Awaitable[None]]
+    async_import: Callable[..., Awaitable[bool]]
     # Latest storage-bank series per object id: {"YYYY-MM": kWh at month end}
     stored: dict[str, dict[str, float]] = field(default_factory=dict)
     ignitis_balances: dict[str, float] = field(default_factory=dict)
@@ -183,17 +183,23 @@ def _next_import_time(now: datetime, provider: str) -> datetime:
     return start + timedelta(seconds=random.randint(0, DAILY_IMPORT_WINDOW_SECONDS))
 
 
-def _need_retry(dataset: dict | None, target_day: date, obj: dict) -> bool:
-    if not dataset:
-        return True
-    expected = set(hourly_timestamps(target_day))
-    # A full count can still describe the wrong date, or contain a gap filled
-    # by an extra point. Check each enabled series against the exact UTC hours.
-    return any(
-        not expected.issubset(dataset.get(ENERGY_TYPE_MAP[data_type], {}))
-        for data_type in (CONF_CONSUMED, CONF_RETURNED)
-        if obj.get(data_type) is not False
-    )
+def _missing_hours(dataset: dict, day: date, obj: dict) -> dict[str, int]:
+    """Count missing real hours for each enabled series on this date."""
+    expected = set(hourly_timestamps(day))
+    # A count alone can mistake data from another day for complete coverage.
+    return {
+        series: len(expected.difference(dataset.get(ENERGY_TYPE_MAP[series], {})))
+        for series in (CONF_CONSUMED, CONF_RETURNED)
+        if obj.get(series) is not False
+    }
+
+
+def _missing_days(dataset: dict, first: date, last: date, obj: dict) -> list[date]:
+    return [
+        day
+        for offset in range((last - first).days + 1)
+        if any(_missing_hours(dataset, day := first + timedelta(days=offset), obj).values())
+    ]
 
 
 def _pending_days_store(hass: HomeAssistant, entry: ESOConfigEntry) -> Store[list[str]]:
@@ -311,7 +317,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         date_to: datetime | None = None,
         *,
         recover_pending: bool = False,
-    ) -> None:
+    ) -> bool:
         # Login mutates the HTTP session and clears the dataset. Keep scheduled,
         # retry and manual jobs from sharing either object at the same time.
         async with import_lock:
@@ -325,13 +331,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                     except Exception:
                         _LOGGER.exception("Could not process the Ignitis recovery queue")
                 try:
-                    await _async_import_generation(now, retry, date_from, date_to)
+                    return await _async_import_generation(now, retry, date_from, date_to)
                 except Exception:
                     if date_from is None:
                         await async_queue_pending_day(
                             now.astimezone(METER_TIMEZONE).date() - timedelta(days=1)
                         )
                     raise
+        return False
 
     async def async_recover_pending_days(now: datetime) -> None:
         meter_day = now.astimezone(METER_TIMEZONE).date()
@@ -373,6 +380,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         objects = _entry_objects(entry)
         target_day = now.astimezone(METER_TIMEZONE).date() - timedelta(days=1)
         check_day = target_day if date_from is None else required_day
+        account = f"{provider} {entry.entry_id}"
         failed = False
         auth_failed = False
         try:
@@ -425,15 +433,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 if balance is not None:
                     entry.runtime_data.ignitis_balances[obj[CONF_ID]] = balance
                     async_dispatcher_send(hass, signal_stored_updated(entry.entry_id))
-            # A queued date is complete only when every enabled series covers
-            # that specific day. Keep partial provider data out of Recorder.
-            if provider == PROVIDER_IGNITIS and check_day is not None:
-                if _need_retry(dataset, check_day, obj):
+            dataset = dataset or {}
+            if check_day is not None:
+                missing = _missing_hours(dataset, check_day, obj)
+                if any(missing.values()):
                     _LOGGER.warning(
-                        "Incomplete Ignitis data for %s on %s", obj[CONF_NAME], check_day
+                        "[%s] Object %s: incomplete %s (%s)",
+                        account, obj[CONF_ID], check_day,
+                        ", ".join(f"{series}: {hours} missing hours" for series, hours in missing.items() if hours),
                     )
                     failed = True
-                    continue
+                    if provider == PROVIDER_IGNITIS:
+                        continue
+            elif date_from is not None:
+                # Providers may legitimately publish only part of today.
+                last_closed = min((date_to or now.astimezone(METER_TIMEZONE)).date(), target_day)
+                gaps = _missing_days(dataset, date_from.date(), last_closed, obj)
+                if gaps:
+                    failed = True
+                    _LOGGER.warning(
+                        "[%s] Object %s: backfill incomplete on %d days (%s to %s)",
+                        account, obj[CONF_ID], len(gaps), gaps[0], gaps[-1],
+                    )
+            if date_from is not None and not any(dataset.get(key) for key in ENERGY_TYPE_MAP.values()):
+                failed = True
+                _LOGGER.warning("[%s] Object %s: no hourly data to backfill", account, obj[CONF_ID])
+                continue
             repair_following = date_from is not None or retry > 0
             await async_insert_statistics(hass, obj, dataset, repair_following=repair_following)
             if obj.get(CONF_PRICE_ENTITY):
@@ -459,8 +484,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                     entry.async_start_reauth(hass)
                     return False
                 except Exception as err:  # noqa: BLE001
-                    _LOGGER.error(
-                        "ESO stored-bank fetch error [%s]: %s", obj[CONF_NAME], err
+                    failed = True
+                    _LOGGER.warning(
+                        "[%s] Object %s: stored-energy request failed (%s)",
+                        account, obj[CONF_ID], type(err).__name__,
                     )
                 else:
                     if stored:
@@ -468,13 +495,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                         async_dispatcher_send(
                             hass, signal_stored_updated(entry.entry_id)
                         )
-            _LOGGER.info("Import completed for %s", obj[CONF_NAME])
+            _LOGGER.debug(
+                "[%s] Object %s: processed %d consumption / %d export hours",
+                account, obj[CONF_ID],
+                len(dataset.get(ENERGY_TYPE_MAP[CONF_CONSUMED], {})),
+                len(dataset.get(ENERGY_TYPE_MAP[CONF_RETURNED], {})),
+            )
         complete = not (failed or auth_failed)
         if unloaded or hass.is_stopping:
             return False
+        log_result = _LOGGER.info if complete else _LOGGER.warning
+        log_result(
+            "[%s] %s %s",
+            account,
+            "Import" if date_from is None else "Backfill",
+            "completed" if complete else "failed or incomplete",
+        )
         if date_from is not None:
-            if failed and required_day is None:
-                _LOGGER.error("Backfill import failed")
             return complete
 
         if not complete:
@@ -573,8 +610,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
             target_entries = [by_id[eid] for eid in entry_ids]
         else:
             target_entries = entries
-        targets = [entry.runtime_data.async_import for entry in target_entries]
-        if not targets:
+        if not target_entries:
             raise ServiceValidationError("No energy provider accounts are configured")
         date_from = call.data.get(ATTR_DATE_FROM)
         date_to = call.data.get(ATTR_DATE_TO)
@@ -588,9 +624,16 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 "date_from": day_start(date_from),
                 "date_to": day_start(date_to) if date_to else None,
             }
-        _LOGGER.info("On-demand import requested for %d account(s)", len(targets))
-        for callback in targets:
-            await callback(dt_util.now(), **kwargs)
+        _LOGGER.info("On-demand import requested for %d account(s)", len(target_entries))
+        failed_entries = []
+        for entry in target_entries:
+            if not await entry.runtime_data.async_import(dt_util.now(), **kwargs):
+                failed_entries.append(entry.entry_id)
+        if failed_entries:
+            raise ServiceValidationError(
+                f"Import failed or was incomplete for {len(failed_entries)} account(s). "
+                "See the ESO integration logs for details."
+            )
 
     hass.services.async_register(
         DOMAIN,
@@ -644,10 +687,7 @@ async def async_insert_statistics(
         statistic_id = f"{DOMAIN}:energy_{data_type}_{obj[CONF_ID]}"
         _LOGGER.debug("Statistic ID for %s is %s", obj[CONF_NAME], statistic_id)
         mapped_consumption_type = ENERGY_TYPE_MAP[data_type]
-        if not dataset or mapped_consumption_type not in dataset:
-            _LOGGER.error("Received empty generation data for %s", statistic_id)
-            continue
-        generation_data = dataset[mapped_consumption_type]
+        generation_data = dataset.get(mapped_consumption_type)
         if not generation_data:
             continue
         _LOGGER.debug("Received data for %s: %s", statistic_id, generation_data)
