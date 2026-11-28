@@ -3,14 +3,14 @@
     "step": {
       "user": {
         "title": "Account",
-        "description": "Choose your data provider and sign in. For ESO use your mano.eso.lt credentials; for Ignitis use your Ignitis \"Energy Smart\" (energy-smart-api.ignitis.lt) credentials.",
+        "description": "For ESO, use your self-service account at https://mano.eso.lt/. For Ignitis, use the same email and password as in the Energy Smart app.",
         "data": {
           "provider": "Data provider",
           "username": "Username / email",
           "password": "Password"
         },
         "data_description": {
-          "provider": "ESO (mano.eso.lt) uses an email two-factor code; Ignitis signs in directly without a mailbox.",
+          "provider": "ESO lets you enter the email code manually or read it automatically via IMAP. Ignitis offers Direct or Self sign portal and needs no mailbox.",
           "username": "Your provider username or email address.",
           "password": "Your account password is verified during sign-in."
         }
