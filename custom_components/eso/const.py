@@ -36,6 +36,7 @@ DEFAULT_AUTH_TYPE = AUTH_TYPE_DIRECT
 
 # IMAP (two-factor) configuration
 CONF_IMAP = "imap"
+CONF_MANUAL_2FA = "manual_2fa"
 CONF_IMAP_HOST = "host"
 CONF_IMAP_PORT = "port"
 CONF_IMAP_SENDER = "sender"

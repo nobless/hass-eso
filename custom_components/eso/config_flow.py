@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 import voluptuous as vol
@@ -32,6 +33,7 @@ from .const import (
     CONF_IMAP_HOST,
     CONF_IMAP_PORT,
     CONF_IMAP_SENDER,
+    CONF_MANUAL_2FA,
     CONF_OBJECTS,
     CONF_PRICE_CURRENCY,
     CONF_PRICE_ENTITY,
@@ -56,6 +58,9 @@ from .eso_client import (
     ESOClient,
     ESOConnectionError,
     ESOError,
+    ESOInvalidCode,
+    ESOManualCodeRequired,
+    manual_session_filename,
 )
 from .ignitis_client import IgnitisClient
 
@@ -65,6 +70,7 @@ CONF_ID = "id"
 CONF_NAME = "name"
 CONF_SELECTED = "selected"
 CONF_OBJECT = "object"
+CONF_OTP_CODE = "code"
 # Distinct form-field keys for the mailbox so they never collide with the ESO
 # account username/password when shown on the same form.
 CONF_IMAP_USERNAME = "imap_username"
@@ -154,6 +160,8 @@ def _make_client(
     password: str,
     imap: dict | None = None,
     auth_type: str = DEFAULT_AUTH_TYPE,
+    *,
+    manual_2fa: bool = False,
 ) -> ESOClient | IgnitisClient:
     """Build the data-provider client for validation and object discovery."""
     if provider == PROVIDER_IGNITIS:
@@ -164,7 +172,10 @@ def _make_client(
         username=username,
         password=password,
         imap_config=_runtime_imap(imap),
-        session_file=hass.config.path(SESSION_FILE),
+        session_file=hass.config.path(
+            manual_session_filename(username) if manual_2fa else SESSION_FILE
+        ),
+        manual_2fa=manual_2fa,
     )
 
 
@@ -239,7 +250,78 @@ def _object_subentry(obj: dict) -> ConfigSubentryData:
     )
 
 
-class ESOConfigFlow(ConfigFlow, domain=DOMAIN):
+class _ManualTwoFactorFlow:
+    """Share the two-step ESO challenge between setup, options, and reauth."""
+
+    _manual_client: ESOClient | None = None
+
+    async def async_step_manual_login(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        username, password = self._manual_credentials()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            self._manual_client = ESOClient(
+                username,
+                user_input.get(CONF_PASSWORD) or password,
+                session_file=self.hass.config.path(manual_session_filename(username)),
+                manual_2fa=True,
+            )
+            try:
+                authenticated = await self.hass.async_add_executor_job(
+                    self._manual_client.begin_manual_login
+                )
+            except ESOAuthError:
+                errors["base"] = "invalid_auth"
+            except ESOConnectionError:
+                errors["base"] = "cannot_connect"
+            except ESOError:
+                errors["base"] = "unknown"
+            else:
+                if authenticated:
+                    return await self._async_manual_login_complete(self._manual_client)
+                return await self.async_step_manual_otp()
+
+        return self.async_show_form(
+            step_id="manual_login",
+            data_schema=vol.Schema({vol.Optional(CONF_PASSWORD): str}),
+            errors=errors,
+            description_placeholders={"username": username},
+        )
+
+    async def async_step_manual_otp(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            code = user_input.get(CONF_OTP_CODE, "").strip()
+            if not code or self._manual_client is None:
+                return await self.async_step_manual_login()
+            if not re.fullmatch(r"[0-9]{6}", code):
+                errors[CONF_OTP_CODE] = "invalid_otp"
+            else:
+                # Keep Drupal's challenge and cookies in memory on this flow.
+                # Only an authenticated session is saved, never the code.
+                try:
+                    await self.hass.async_add_executor_job(
+                        self._manual_client.submit_manual_code, code
+                    )
+                except ESOInvalidCode:
+                    errors[CONF_OTP_CODE] = "invalid_otp"
+                except ESOConnectionError:
+                    errors["base"] = "cannot_connect"
+                except ESOError:
+                    errors["base"] = "unknown"
+                else:
+                    return await self._async_manual_login_complete(self._manual_client)
+        return self.async_show_form(
+            step_id="manual_otp",
+            data_schema=vol.Schema({vol.Optional(CONF_OTP_CODE): str}),
+            errors=errors,
+        )
+
+
+class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
     """Handle a config flow for ESO Energy Consumption."""
 
     VERSION = 1
@@ -258,7 +340,6 @@ class ESOConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        errors: dict[str, str] = {}
         if user_input is not None:
             self._provider = user_input[CONF_PROVIDER]
             self._username = user_input[CONF_USERNAME]
@@ -267,22 +348,11 @@ class ESOConfigFlow(ConfigFlow, domain=DOMAIN):
                 _unique_id(self._provider, self._username)
             )
             self._abort_if_unique_id_configured()
-            # Credentials can only be checked once the login method is known.
             if self._provider == PROVIDER_IGNITIS:
                 return await self.async_step_ignitis_auth()
-            client = _make_client(
-                self.hass, self._provider, self._username, self._password
-            )
-            try:
-                valid = await self.hass.async_add_executor_job(client.check_password)
-            except ESOConnectionError:
-                errors["base"] = "cannot_connect"
-            except ESOError:
-                errors["base"] = "unknown"
-            else:
-                if valid:
-                    return await self.async_step_imap()
-                errors["base"] = "invalid_auth"
+            # An ESO password check sends an email code on its own. Start
+            # authentication only after the user has picked a delivery mode.
+            return await self.async_step_eso_2fa()
 
         schema = vol.Schema(
             {
@@ -291,7 +361,7 @@ class ESOConfigFlow(ConfigFlow, domain=DOMAIN):
                 vol.Required(CONF_PASSWORD): str,
             }
         )
-        return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
+        return self.async_show_form(step_id="user", data_schema=schema)
 
     # ---- step 1b: Ignitis login method -------------------------------------
 
@@ -343,7 +413,39 @@ class ESOConfigFlow(ConfigFlow, domain=DOMAIN):
             }
         )
 
-    # ---- step 2: IMAP / two-factor ----------------------------------------
+    # ---- step 2: ESO two-factor -------------------------------------------
+
+    async def async_step_eso_2fa(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return self.async_show_menu(
+            step_id="eso_2fa", menu_options=["imap", "manual_login"]
+        )
+
+    def _manual_credentials(self) -> tuple[str, str]:
+        if self._reauth_entry is not None:
+            data = self._reauth_entry.data
+            return data[CONF_USERNAME], data[CONF_PASSWORD]
+        assert self._username is not None and self._password is not None
+        return self._username, self._password
+
+    async def _async_manual_login_complete(self, client: ESOClient) -> ConfigFlowResult:
+        if self._reauth_entry is not None:
+            data = dict(self._reauth_entry.data)
+            data.pop(CONF_IMAP, None)
+            data.update({CONF_PASSWORD: client.password, CONF_MANUAL_2FA: True})
+            return self.async_update_reload_and_abort(self._reauth_entry, data=data)
+
+        try:
+            self._discovered = await self.hass.async_add_executor_job(
+                client.discover_authenticated_objects
+            )
+        except ESOError:
+            return self.async_abort(reason="manual_discovery_failed")
+        if not self._discovered:
+            return self.async_abort(reason="no_objects")
+        self._password = client.password
+        return await self.async_step_objects()
 
     async def async_step_imap(
         self, user_input: dict[str, Any] | None = None
@@ -432,7 +534,10 @@ class ESOConfigFlow(ConfigFlow, domain=DOMAIN):
                     CONF_PASSWORD: self._password,
                 }
                 if self._provider == PROVIDER_ESO:
-                    data[CONF_IMAP] = self._imap
+                    if self._imap is None:
+                        data[CONF_MANUAL_2FA] = True
+                    else:
+                        data[CONF_IMAP] = self._imap
                 else:
                     data[CONF_AUTH_TYPE] = self._auth_type
                 return self.async_create_entry(
@@ -507,7 +612,11 @@ class ESOConfigFlow(ConfigFlow, domain=DOMAIN):
         self._reauth_entry = self.hass.config_entries.async_get_entry(
             self.context["entry_id"]
         )
-        return await self.async_step_reauth_confirm()
+        if self._reauth_entry.data.get(CONF_MANUAL_2FA):
+            return await self.async_step_manual_login()
+        return self.async_show_menu(
+            step_id="reauth_2fa", menu_options=["reauth_confirm", "manual_login"]
+        )
 
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
@@ -581,11 +690,36 @@ class ESOConfigFlow(ConfigFlow, domain=DOMAIN):
         return {SUBENTRY_TYPE_OBJECT: ESOObjectSubentryFlow}
 
 
-class ESOOptionsFlow(OptionsFlow):
-    """Account-level options: update ESO password and mailbox (2FA) settings."""
+class ESOOptionsFlow(_ManualTwoFactorFlow, OptionsFlow):
+    """Update the account login settings."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if self.config_entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER) == PROVIDER_ESO:
+            return self.async_show_menu(
+                step_id="eso_2fa", menu_options=["update_imap", "manual_login"]
+            )
+        return await self._async_update_credentials("init", user_input)
+
+    async def async_step_update_imap(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return await self._async_update_credentials("update_imap", user_input)
+
+    def _manual_credentials(self) -> tuple[str, str]:
+        data = self.config_entry.data
+        return data[CONF_USERNAME], data[CONF_PASSWORD]
+
+    async def _async_manual_login_complete(self, client: ESOClient) -> ConfigFlowResult:
+        data = dict(self.config_entry.data)
+        data.pop(CONF_IMAP, None)
+        data.update({CONF_PASSWORD: client.password, CONF_MANUAL_2FA: True})
+        self.hass.config_entries.async_update_entry(self.config_entry, data=data)
+        return self.async_create_entry(data={})
+
+    async def _async_update_credentials(
+        self, step_id: str, user_input: dict[str, Any] | None
     ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         data = self.config_entry.data
@@ -657,7 +791,7 @@ class ESOOptionsFlow(OptionsFlow):
                 ).schema
             )
         return self.async_show_form(
-            step_id="init",
+            step_id=step_id,
             data_schema=schema,
             errors=errors,
             description_placeholders={"username": data.get(CONF_USERNAME)},
@@ -688,6 +822,7 @@ class ESOObjectSubentryFlow(ConfigSubentryFlow):
                 entry.data[CONF_PASSWORD],
                 entry.data.get(CONF_IMAP),
                 auth_type=entry.data.get(CONF_AUTH_TYPE, DEFAULT_AUTH_TYPE),
+                manual_2fa=entry.data.get(CONF_MANUAL_2FA, False),
             )
             try:
                 self._discovered = await self.hass.async_add_executor_job(
@@ -695,6 +830,9 @@ class ESOObjectSubentryFlow(ConfigSubentryFlow):
                 )
             except ESOConnectionError:
                 return self.async_abort(reason="cannot_connect")
+            except ESOManualCodeRequired:
+                entry.async_start_reauth(self.hass)
+                return self.async_abort(reason="manual_reauth_required")
             except ESOAuthError:
                 # Only ESO has a mailbox step to blame.
                 return self.async_abort(

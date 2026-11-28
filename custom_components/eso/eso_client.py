@@ -4,8 +4,13 @@ import json
 import time
 import imaplib
 import email
+from contextlib import suppress
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from hashlib import sha256
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from urllib.parse import urlsplit
 import requests
 from .const import HTTP_TIMEOUT, IMAP_TIMEOUT
 from .form_parser import FormParser
@@ -42,6 +47,14 @@ class ESOAuthError(ESOError):
     """Raised when the supplied ESO credentials are rejected."""
 
 
+class ESOManualCodeRequired(ESOAuthError):
+    """The account needs the user to enter a fresh ESO email code."""
+
+
+class ESOInvalidCode(ESOAuthError):
+    """ESO rejected the code or its challenge expired."""
+
+
 class ESOTwoFactorError(ESOError):
     """Raised when a 2FA code is required but could not be obtained."""
 
@@ -59,12 +72,28 @@ MONTHS = [
 _LOGGER = logging.getLogger(__name__)
 
 
+def manual_session_filename(username: str) -> str:
+    """Keep manually authorized cookies tied to the account that entered the code."""
+    account_key = sha256(username.lower().encode()).hexdigest()
+    return f"eso_manual_session_{account_key}.json"
+
+
 class ESOClient:
-    def __init__(self, username: str, password: str, imap_config: dict | None = None, session_file: str | None = None):
+    def __init__(
+        self,
+        username: str,
+        password: str,
+        imap_config: dict | None = None,
+        session_file: str | None = None,
+        *,
+        manual_2fa: bool = False,
+    ):
         self.username: str = username
         self.password: str = password
         self.imap_config: dict | None = imap_config
         self.session_file: str | None = session_file
+        self.manual_2fa = manual_2fa
+        self._manual_challenge: tuple[str, str] | None = None
         self.session: requests.Session = self._new_session()
         self.cookies: dict | None = None
         self.form_parser: FormParser = FormParser()
@@ -92,6 +121,15 @@ class ESOClient:
         UIDPLUS let us remove just the message that supplied that code.
         """
         self.dataset = {}
+        if self.manual_2fa:
+            # Imports can reuse a verified session. Only a user-facing flow
+            # starts a new challenge, so retries cannot send unsolicited codes.
+            try:
+                if self._load_session() and self._open_consumption():
+                    return
+            except requests.exceptions.RequestException as err:
+                raise ESOConnectionError("Cannot reach ESO") from err
+            raise ESOManualCodeRequired("ESO session expired or missing")
         try:
             if self._load_session() and self._open_consumption():
                 _LOGGER.info("ESO: reused stored session, skipping 2FA login")
@@ -155,6 +193,10 @@ class ESOClient:
                 (wrong credentials or a 2FA step that could not be completed).
         """
         self.login()
+        return self.discover_authenticated_objects()
+
+    def discover_authenticated_objects(self) -> list[dict]:
+        """Read objects using the session already verified by the OTP flow."""
         if self.form_parser.get("form_id") != CONSUMPTION_FORM_ID:
             raise ESOAuthError("Login did not reach the consumption page")
         try:
@@ -232,13 +274,44 @@ class ESOClient:
         response.raise_for_status()
         return True
 
-    def _full_login(self) -> tuple[bytes, int] | None:
-        """Submit the credentials and return the OTP message identity if used."""
-        # Config flow password validation can also email a code. Snapshot the
-        # mailbox before the password POST so an already delivered code is
-        # excluded even if both logins occur within the same second.
-        watermark = self._otp_watermark() if self.imap_config else None
-        login_started = datetime.now(UTC).replace(microsecond=0)
+    def begin_manual_login(self) -> bool:
+        """Start a manual login. Return True if ESO did not require a code."""
+        self.session = self._new_session()
+        self._manual_challenge = None
+        try:
+            response = self._post_credentials()
+            self._manual_challenge = self._tfa_challenge(response)
+            if self._manual_challenge is not None:
+                return False
+            if not self._open_consumption():
+                raise ESOAuthError("ESO rejected the credentials")
+        except requests.exceptions.RequestException as err:
+            raise ESOConnectionError("Cannot reach ESO") from err
+        self._save_session()
+        return True
+
+    def submit_manual_code(self, code: str) -> None:
+        """Complete the pending challenge using the same HTTP session."""
+        if self._manual_challenge is None:
+            raise ESOInvalidCode("Request a fresh ESO code")
+        try:
+            response = self._post_otp(*self._manual_challenge, code)
+            self._manual_challenge = self._tfa_challenge(response)
+            if self._manual_challenge is not None or not self._open_consumption():
+                raise ESOInvalidCode("ESO rejected the code or it has expired")
+        except requests.exceptions.HTTPError as err:
+            if (
+                err.response is not None
+                and err.response.status_code in (400, 401, 403, 404, 410)
+            ):
+                self._manual_challenge = None
+                raise ESOInvalidCode("Request a fresh ESO code") from err
+            raise ESOConnectionError("Cannot reach ESO") from err
+        except requests.exceptions.RequestException as err:
+            raise ESOConnectionError("Cannot reach ESO") from err
+        self._save_session()
+
+    def _post_credentials(self) -> requests.Response:
         response = self.session.post(
             LOGIN_URL,
             data={
@@ -251,27 +324,21 @@ class ESOClient:
             timeout=HTTP_TIMEOUT,
         )
         response.raise_for_status()
-        if "/user/login/tfa/" not in response.url:
-            # Either already logged in (unlikely with fresh session) or the
-            # credentials were rejected. _open_consumption() will decide.
-            _LOGGER.debug("ESO: no TFA redirect, login response url=%s", response.url)
-            return
-        tfa_url = response.url
-        build_id = self._extract_tfa_build_id(response.text)
-        if not build_id:
-            _LOGGER.error("ESO: could not find TFA form_build_id on %s", tfa_url)
-            return
-        if watermark is None:
-            _LOGGER.error("ESO: 2FA required but no IMAP config provided")
+        return response
+
+    def _tfa_challenge(self, response: requests.Response) -> tuple[str, str] | None:
+        url = urlsplit(response.url)
+        if "/user/login/tfa/" not in url.path:
             return None
-        otp = self._fetch_otp(login_started, *watermark)
-        if otp is None:
-            _LOGGER.error("ESO: did not receive a 2FA code via IMAP in time")
-            return None
-        uid, code = otp
-        _LOGGER.info("ESO: submitting 2FA code")
-        submit = self.session.post(
-            tfa_url,
+        if url.scheme != "https" or url.netloc != "mano.eso.lt":
+            raise ESOConnectionError("Unexpected ESO authentication URL")
+        if build_id := self._extract_tfa_build_id(response.text):
+            return response.url, build_id
+        raise ESOTwoFactorError("ESO did not return an email-code form")
+
+    def _post_otp(self, url: str, build_id: str, code: str) -> requests.Response:
+        response = self.session.post(
+            url,
             data={
                 "code": code,
                 "submit_code": "Submit code",
@@ -281,8 +348,27 @@ class ESOClient:
             allow_redirects=True,
             timeout=HTTP_TIMEOUT,
         )
-        submit.raise_for_status()
-        _LOGGER.debug("ESO: TFA Submit response URL: %s", submit.url)
+        response.raise_for_status()
+        return response
+
+    def _full_login(self) -> tuple[bytes, int] | None:
+        """Complete the automatic IMAP login and return the used message UID."""
+        # A prior validation request can send its own code. Record the
+        # mailbox watermark before the password POST starts this attempt.
+        watermark = self._otp_watermark() if self.imap_config else None
+        login_started = datetime.now(UTC).replace(microsecond=0)
+        challenge = self._tfa_challenge(self._post_credentials())
+        if challenge is None:
+            return None
+        if watermark is None:
+            _LOGGER.error("ESO: 2FA required but no IMAP config provided")
+            return None
+        otp = self._fetch_otp(login_started, *watermark)
+        if otp is None:
+            _LOGGER.error("ESO: did not receive a 2FA code via IMAP in time")
+            return None
+        uid, code = otp
+        self._post_otp(*challenge, code)
         return watermark[0], uid
 
     @staticmethod
@@ -440,12 +526,24 @@ class ESOClient:
     def _save_session(self) -> None:
         if not self.session_file:
             return
+        path = Path(self.session_file)
+        temp_path = None
         try:
             jar = requests.utils.dict_from_cookiejar(self.session.cookies)
-            with open(self.session_file, "w") as fh:
+            # Session cookies are credentials. Use a private temporary file
+            # and replace the previous session only once all cookies are written.
+            with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as fh:
+                temp_path = Path(fh.name)
                 json.dump(jar, fh)
-        except Exception as e:  # noqa: BLE001
-            _LOGGER.warning("ESO: could not save session: %s", e)
+            temp_path.replace(path)
+        except (OSError, ValueError, TypeError) as err:
+            if self.manual_2fa:
+                raise ESOConnectionError("Cannot save the authenticated ESO session") from err
+            _LOGGER.warning("ESO: could not save session: %s", err)
+        finally:
+            if temp_path is not None:
+                with suppress(OSError):
+                    temp_path.unlink(missing_ok=True)
 
     def _load_session(self) -> bool:
         if not self.session_file:
@@ -523,6 +621,9 @@ class ESOClient:
                 allow_redirects=False,
                 timeout=HTTP_TIMEOUT,
             )
+            # The portal can expire the session between login and the AJAX fetch.
+            if self.manual_2fa and (response.is_redirect or response.status_code == 401):
+                raise ESOManualCodeRequired("ESO session expired while fetching data")
             response.raise_for_status()
             _LOGGER.debug(f"Got fetch response: {response.text}")
             return response.json()

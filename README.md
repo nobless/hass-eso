@@ -11,7 +11,7 @@ technical possibilities to add P1 interface (for example meter is far away from 
 It supports two data providers, selectable during setup:
 
 - **[ESO](https://mano.eso.lt/)** – signs in with your mano.eso.lt account. ESO emails a one-time
-  code on every login, so a mailbox is required to read it automatically. The daily import runs once
+  code on every login. Enter it manually or configure automatic retrieval via IMAP. The daily import runs once
   per day at a random time between 05:10 and 07:10 to avoid all installations calling ESO at once.
 - **Ignitis** – signs in with your **Ignitis "Energy Smart" app credentials** (the same email and
   password you use in the Energy Smart app). No mailbox/two-factor step is needed. The daily import
@@ -56,7 +56,7 @@ Legacy YAML configuration is **deprecated**; any existing `eso:` block is automa
    - **ESO:** your [mano.eso.lt](https://mano.eso.lt/) username and password.
    - **Ignitis:** your **Ignitis "Energy Smart"** app email and password.
 4. **Step 2 – Ignitis login method:** *Ignitis only.* Choose how Home Assistant signs in (see *Ignitis login methods* below), and confirm your password. ESO skips this step.
-5. **Step 2 – Two-factor authentication (email):** *ESO only.* ESO emails a one-time code on every login, so a mailbox is **required**. Enter the mailbox that receives those codes so Home Assistant can read them automatically (see *Two-factor authentication* below). Ignitis skips this step.
+5. **Step 2 – Two-factor authentication (email):** *ESO only.* Choose manual email-code entry or automatic retrieval from an IMAP mailbox. Ignitis skips this step.
 6. **Step 3 – Select objects:** the integration logs in and **auto-discovers your objects**.
 
 After setup, the account appears under **Settings → Devices & Services** with each object listed beneath it:
@@ -89,18 +89,19 @@ later under **Configure** on the account.
 
 This applies to the **ESO** provider only; Ignitis signs in directly and needs no mailbox.
 
-ESO now sends a mandatory one-time code by email on **every** login. When a mailbox
-is configured (UI step 2), the integration completes that step automatically: it reads
-the latest code from your mailbox and submits it. To keep email traffic to a minimum
-it persists the authenticated session (`eso_session.json` in the HA config directory,
-valid ~3 weeks) and only performs a full login + 2FA when that session has expired.
+ESO sends a one-time code by email on each new login. Home Assistant reuses
+the authenticated session until ESO expires it.
 
-The importer considers new mailbox messages created for the current login.
-After successful authentication it removes just the used message on servers
-with UIDPLUS support. Other servers keep the message in the mailbox.
-
-A mailbox is **required** — without it the integration cannot log in while 2FA is
-enforced on your account.
+- **Manual email code:** Choose this for mail providers without IMAP, such as
+  Tuta. Request a code from Home Assistant, then enter the six digits from the
+  email. You can also switch to manual codes under **Configure** for an existing
+  account. When a daily or on-demand import finds an expired session, Home
+  Assistant prompts you to reauthenticate. After entering a fresh code, use
+  `eso.import_now` to resume immediately or wait for the next daily run.
+- **Automatic retrieval via IMAP:** Set up a mailbox so Home Assistant can
+  retrieve and submit the code when a new login is needed.
+  After successful authentication, the integration removes just the used
+  message on UIDPLUS servers. Other servers keep it in the mailbox.
 
 The mailbox settings you provide are:
 

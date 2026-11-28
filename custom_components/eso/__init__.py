@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from math import isfinite
+from pathlib import Path
 
 import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
@@ -50,6 +51,7 @@ from .const import (
     CONF_IMAP_HOST,
     CONF_IMAP_PORT,
     CONF_IMAP_SENDER,
+    CONF_MANUAL_2FA,
     CONF_OBJECTS,
     CONF_PRICE_CURRENCY,
     CONF_PRICE_ENTITY,
@@ -73,6 +75,7 @@ from .const import (
     IGNITIS_MAX_PENDING_DAYS,
     IGNITIS_MAX_RETRIES,
     IGNITIS_RETRY_DELAY_SECONDS,
+    PROVIDER_ESO,
     PROVIDER_IGNITIS,
     PROVIDERS,
     RETRY_DELAY_SECONDS,
@@ -81,7 +84,12 @@ from .const import (
     SUBENTRY_TYPE_OBJECT,
     signal_stored_updated,
 )
-from .eso_client import ESOAuthError, ESOClient
+from .eso_client import (
+    ESOAuthError,
+    ESOClient,
+    ESOManualCodeRequired,
+    manual_session_filename,
+)
 from .ignitis_client import IgnitisClient
 from .meter_time import METER_TIMEZONE, day_start, hourly_timestamps, utc_hour
 
@@ -237,27 +245,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             auth_type=entry.data.get(CONF_AUTH_TYPE, DEFAULT_AUTH_TYPE),
         )
     else:
-        if not entry.data.get(CONF_IMAP):
+        manual_2fa = entry.data.get(CONF_MANUAL_2FA, False)
+        imap_config_data = entry.data.get(CONF_IMAP)
+        if not manual_2fa and not imap_config_data:
             raise ConfigEntryAuthFailed(
-                "A mailbox (IMAP) is required for ESO two-factor login but is not configured."
-                "Please reconfigure the integration."
+                "Choose manual email codes or configure an IMAP mailbox for ESO."
             )
 
-        imap_config_data = entry.data.get(CONF_IMAP)
-        imap_config = {
-            "host": imap_config_data[CONF_IMAP_HOST],
-            "port": imap_config_data[CONF_IMAP_PORT],
-            "username": imap_config_data[CONF_USERNAME],
-            "password": imap_config_data[CONF_PASSWORD],
-            "sender": imap_config_data.get(CONF_IMAP_SENDER, DEFAULT_IMAP_SENDER),
-            "folder": imap_config_data.get(CONF_IMAP_FOLDER, DEFAULT_IMAP_FOLDER),
-        }
+        imap_config = None
+        if not manual_2fa:
+            imap_config = {
+                "host": imap_config_data[CONF_IMAP_HOST],
+                "port": imap_config_data[CONF_IMAP_PORT],
+                "username": imap_config_data[CONF_USERNAME],
+                "password": imap_config_data[CONF_PASSWORD],
+                "sender": imap_config_data.get(CONF_IMAP_SENDER, DEFAULT_IMAP_SENDER),
+                "folder": imap_config_data.get(CONF_IMAP_FOLDER, DEFAULT_IMAP_FOLDER),
+            }
+        username = entry.data[CONF_USERNAME]
 
         client = ESOClient(
-            username=entry.data[CONF_USERNAME],
+            username=username,
             password=entry.data[CONF_PASSWORD],
             imap_config=imap_config,
-            session_file=hass.config.path(SESSION_FILE),
+            session_file=hass.config.path(
+                manual_session_filename(username) if manual_2fa else SESSION_FILE
+            ),
+            manual_2fa=manual_2fa,
         )
 
     retry_delay = (
@@ -365,6 +379,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         try:
             _LOGGER.info("Logging in to %s...", provider.upper())
             await hass.async_add_executor_job(client.login)
+        except ESOManualCodeRequired:
+            _LOGGER.info("ESO session expired. Enter a fresh code in Home Assistant.")
+            entry.async_start_reauth(hass)
+            return False
         except ESOAuthError as err:
             _LOGGER.error("Authentication failed: %s. Reconfigure the integration to update credentials.", err)
             auth_failed = True
@@ -384,6 +402,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                     )
                 else:
                     await hass.async_add_executor_job(client.fetch_dataset, obj[CONF_ID], now.astimezone(METER_TIMEZONE))
+            except ESOManualCodeRequired:
+                entry.async_start_reauth(hass)
+                return False
             except ESOAuthError as err:
                 _LOGGER.error("Authentication failed for %s: %s. Reconfigure the integration to update credentials.", obj[CONF_NAME], err)
                 auth_failed = True
@@ -435,6 +456,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                     stored = await hass.async_add_executor_job(
                         client.fetch_stored, obj[CONF_ID]
                     )
+                except ESOManualCodeRequired:
+                    entry.async_start_reauth(hass)
+                    return False
                 except Exception as err:  # noqa: BLE001
                     _LOGGER.error(
                         "ESO stored-bank fetch error [%s]: %s", obj[CONF_NAME], err
@@ -592,9 +616,14 @@ async def async_unload_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> None:
-    """Remove the pending-day queue when deleting the Ignitis account."""
-    if entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER) == PROVIDER_IGNITIS:
+    """Remove the stored account state when an entry is deleted."""
+    provider = entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER)
+    if provider == PROVIDER_IGNITIS:
         await _pending_days_store(hass, entry).async_remove()
+    elif provider == PROVIDER_ESO:
+        filename = manual_session_filename(entry.data[CONF_USERNAME])
+        path = Path(hass.config.path(filename))
+        await hass.async_add_executor_job(path.unlink, True)
 
 
 async def async_reload_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> None:

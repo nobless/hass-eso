@@ -12,7 +12,7 @@
         "data_description": {
           "provider": "ESO (mano.eso.lt) uses an email two-factor code; Ignitis signs in directly without a mailbox.",
           "username": "Your provider username or email address.",
-          "password": "Your account password. It is verified before continuing."
+          "password": "Your account password is verified during sign-in."
         }
       },
       "ignitis_auth": {
@@ -29,7 +29,7 @@
       },
       "imap": {
         "title": "Two-factor authentication (email)",
-        "description": "ESO emails a one-time code on every login, so a mailbox is required. Enter the mailbox that receives those codes so Home Assistant can read them automatically. For Gmail you must create an App Password (https://support.google.com/accounts/answer/185833) — your normal password will not work.",
+        "description": "Enter the mailbox that receives ESO codes so Home Assistant can read them automatically. For Gmail, use an App Password (https://support.google.com/accounts/answer/185833).",
         "data": {
           "imap_username": "Mailbox username",
           "imap_password": "Mailbox password",
@@ -75,6 +75,35 @@
           "sender": "Only emails from this address are searched for the code.",
           "folder": "Folder to search, usually INBOX."
         }
+      },
+      "eso_2fa": {
+        "title": "ESO two-factor authentication",
+        "description": "Choose how Home Assistant should get the email code from ESO.",
+        "menu_options": {
+          "imap": "Read codes automatically via IMAP",
+          "manual_login": "Enter the email code manually"
+        }
+      },
+      "reauth_2fa": {
+        "title": "Reconnect your ESO account",
+        "menu_options": {
+          "reauth_confirm": "Update IMAP settings",
+          "manual_login": "Enter the email code manually"
+        }
+      },
+      "manual_login": {
+        "title": "Request an ESO email code",
+        "description": "Continue to sign in to ESO as {username} and request a code. Enter a password only if it has changed.",
+        "data": {
+          "password": "ESO password (optional)"
+        }
+      },
+      "manual_otp": {
+        "title": "Enter the ESO email code",
+        "description": "Enter the six-digit code ESO emailed to you. Leave this field blank and submit to return to the code request step.",
+        "data": {
+          "code": "Email code"
+        }
       }
     },
     "error": {
@@ -83,12 +112,14 @@
       "imap_required": "Mailbox username and password are required for two-factor authentication.",
       "twofa_failed": "Could not complete two-factor login. Check your mailbox (IMAP) settings and that the App Password is correct.",
       "no_objects_selected": "Select at least one object.",
-      "unknown": "Unexpected error. Check the logs for details."
+      "unknown": "Unexpected error. Check the logs for details.",
+      "invalid_otp": "The code is invalid or expired. Enter the latest six-digit code or request a new one."
     },
     "abort": {
       "already_configured": "This account is already configured.",
       "no_objects": "No objects were found on this account.",
-      "reauth_successful": "Reconfiguration was successful."
+      "reauth_successful": "Reconfiguration was successful.",
+      "manual_discovery_failed": "Signed in to ESO but could not retrieve the objects. Please try adding the integration again."
     }
   },
   "options": {
@@ -116,6 +147,51 @@
           "sender": "Only emails from this address are searched for the code.",
           "folder": "Folder to search, usually INBOX."
         }
+      },
+      "update_imap": {
+        "title": "Update ESO mailbox settings",
+        "description": "Update the password and IMAP mailbox for {username}.",
+        "data": {
+          "password": "Password",
+          "auth_type": "Login method",
+          "imap_username": "Mailbox username",
+          "imap_password": "Mailbox password",
+          "host": "IMAP server host",
+          "port": "IMAP server port (SSL)",
+          "sender": "Code sender address",
+          "folder": "Mailbox folder"
+        },
+        "data_description": {
+          "password": "Your provider account password.",
+          "auth_type": "Ignitis only. Direct posts your credentials to the Energy Smart API; Self sign portal goes through e.ignitis.lt like the mobile app does.",
+          "imap_username": "The mailbox login that receives ESO 2FA codes.",
+          "imap_password": "Mailbox password. For Gmail/Google use an App Password.",
+          "host": "IMAP host, e.g. imap.gmail.com.",
+          "port": "IMAP SSL port, usually 993.",
+          "sender": "Only emails from this address are searched for the code.",
+          "folder": "Folder to search, usually INBOX."
+        }
+      },
+      "eso_2fa": {
+        "title": "ESO two-factor authentication",
+        "menu_options": {
+          "update_imap": "Read codes automatically via IMAP",
+          "manual_login": "Enter the email code manually"
+        }
+      },
+      "manual_login": {
+        "title": "Request an ESO email code",
+        "description": "Continue to sign in to ESO as {username} and request a code. Enter a password only if it has changed.",
+        "data": {
+          "password": "ESO password (optional)"
+        }
+      },
+      "manual_otp": {
+        "title": "Enter the ESO email code",
+        "description": "Enter the six-digit code ESO emailed to you. Leave this field blank and submit to return to the code request step.",
+        "data": {
+          "code": "Email code"
+        }
       }
     },
     "error": {
@@ -123,7 +199,8 @@
       "invalid_auth": "Invalid username or password.",
       "imap_required": "Mailbox username and password are required for two-factor authentication.",
       "twofa_failed": "Could not complete two-factor login. Check your mailbox (IMAP) settings and that the App Password is correct.",
-      "unknown": "Unexpected error. Check the logs for details."
+      "unknown": "Unexpected error. Check the logs for details.",
+      "invalid_otp": "The code is invalid or expired. Enter the latest six-digit code or request a new one."
     }
   },
   "config_subentries": {
@@ -192,7 +269,8 @@
         "cannot_connect": "Failed to connect to your energy provider. Please try again.",
         "invalid_auth": "The stored credentials were rejected. Under Configure, update the account password or, for Ignitis, try the other login method.",
         "twofa_failed": "Could not complete two-factor login. Check the account's mailbox (IMAP) settings.",
-        "unknown": "Unexpected error. Check the logs for details."
+        "unknown": "Unexpected error. Check the logs for details.",
+        "manual_reauth_required": "The ESO session has expired. Reauthenticate in Home Assistant and try adding the object again."
       }
     }
   },
