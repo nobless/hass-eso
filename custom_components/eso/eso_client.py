@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 import requests
 from .const import HTTP_TIMEOUT, IMAP_TIMEOUT
 from .form_parser import FormParser
+from .http_errors import request_failure
 from .meter_time import METER_TIMEZONE, meter_timestamp
 from .objects_parser import (
     SelectObjectsParser,
@@ -131,11 +132,11 @@ class ESOClient:
                 if self._load_session() and self._open_consumption():
                     return
             except requests.exceptions.RequestException as err:
-                raise ESOConnectionError("Cannot reach ESO") from err
+                raise ESOConnectionError(f"ESO request failed ({request_failure(err)})") from err
             raise ESOManualCodeRequired("ESO session expired or missing")
         try:
             if self._load_session() and self._open_consumption():
-                _LOGGER.info("ESO: reused stored session, skipping 2FA login")
+                _LOGGER.debug("ESO: reused stored session")
                 return
             _LOGGER.info("ESO: no valid stored session, performing full login")
             self.session = self._new_session()
@@ -147,7 +148,11 @@ class ESOClient:
                 _LOGGER.info("ESO: full login successful, session saved")
             else:
                 raise ESOAuthError("ESO login did not reach the consumption page")
-        except (requests.exceptions.RequestException, OSError, imaplib.IMAP4.error) as err:
+        except ssl.SSLCertVerificationError as err:
+            raise ESOConnectionError("IMAP TLS certificate verification failed; check the hostname and trusted CA") from err
+        except requests.exceptions.RequestException as err:
+            raise ESOConnectionError(f"ESO login failed ({request_failure(err)})") from err
+        except (OSError, imaplib.IMAP4.error) as err:
             raise ESOConnectionError(f"ESO login failed ({type(err).__name__})") from err
 
     # ---- config-flow helpers ----------------------------------------------
@@ -176,7 +181,7 @@ class ESOClient:
             )
             response.raise_for_status()
         except requests.exceptions.RequestException as e:
-            raise ESOConnectionError(str(e)) from e
+            raise ESOConnectionError(f"ESO request failed ({request_failure(e)})") from e
         if "/user/login/tfa/" in response.url:
             return True
         parser = FormParser()
@@ -206,7 +211,7 @@ class ESOClient:
             response = self.session.get(LOGIN_URL, allow_redirects=True, timeout=HTTP_TIMEOUT)
             response.raise_for_status()
         except requests.exceptions.RequestException as e:
-            raise ESOConnectionError(str(e)) from e
+            raise ESOConnectionError(f"ESO request failed ({request_failure(e)})") from e
         select_parser = SelectObjectsParser()
         select_parser.feed(response.text)
 
@@ -237,12 +242,7 @@ class ESOClient:
         self.cookies = requests.utils.dict_from_cookiejar(self.session.cookies)
         self._last_page_html = response.text
         self.form_parser.feed(response.text)
-        result = self.form_parser.get("form_id") == CONSUMPTION_FORM_ID
-        _LOGGER.debug("ESO: Consumption form detected: %s", result)
-        if not result:
-            _LOGGER.debug("ESO: Consumption page HTML (first 1000 chars): %s", response.text[:1000])
-            _LOGGER.debug("ESO: All forms found: %s", self.form_parser.form)
-        return result
+        return self.form_parser.get("form_id") == CONSUMPTION_FORM_ID
 
     def _switch_profile(self) -> bool:
         """Follow the first access-rights profile switch link offered to the
@@ -258,7 +258,7 @@ class ESOClient:
                 )
                 page.raise_for_status()
             except requests.exceptions.RequestException as err:
-                _LOGGER.debug("ESO: /access-rights request failed: %s", err)
+                _LOGGER.debug("ESO: /access-rights request failed (%s)", request_failure(err))
                 return False
             match = PROFILE_SWITCH_RE.search(page.text)
             if not match:
@@ -289,7 +289,7 @@ class ESOClient:
             if not self._open_consumption():
                 raise ESOAuthError("ESO rejected the credentials")
         except requests.exceptions.RequestException as err:
-            raise ESOConnectionError("Cannot reach ESO") from err
+            raise ESOConnectionError(f"ESO request failed ({request_failure(err)})") from err
         self._save_session()
         return True
 
@@ -309,9 +309,9 @@ class ESOClient:
             ):
                 self._manual_challenge = None
                 raise ESOInvalidCode("Request a fresh ESO code") from err
-            raise ESOConnectionError("Cannot reach ESO") from err
+            raise ESOConnectionError(f"ESO request failed ({request_failure(err)})") from err
         except requests.exceptions.RequestException as err:
-            raise ESOConnectionError("Cannot reach ESO") from err
+            raise ESOConnectionError(f"ESO request failed ({request_failure(err)})") from err
         self._save_session()
 
     def _post_credentials(self) -> requests.Response:
@@ -435,7 +435,7 @@ class ESOClient:
                 if otp is not None:
                     return otp
             except (OSError, imaplib.IMAP4.error) as err:
-                _LOGGER.warning("ESO: IMAP poll error: %s", err)
+                _LOGGER.debug("ESO: IMAP poll error (%s)", type(err).__name__)
             remaining = deadline - time.monotonic()
             if remaining > 0:
                 time.sleep(min(OTP_POLL_INTERVAL, remaining))
@@ -486,7 +486,7 @@ class ESOClient:
                 if status == "OK":
                     conn.uid("EXPUNGE", str(uid))
         except (OSError, imaplib.IMAP4.error, ESOConnectionError) as err:
-            _LOGGER.warning("ESO: could not delete consumed OTP email: %s", err)
+            _LOGGER.warning("ESO: could not delete consumed OTP email (%s)", type(err).__name__)
 
     @staticmethod
     def _parse_msg_date(msg) -> datetime | None:
@@ -636,7 +636,7 @@ class ESOClient:
             response.raise_for_status()
             result = response.json()
         except requests.exceptions.RequestException as err:
-            raise ESOConnectionError("ESO consumption request failed") from err
+            raise ESOConnectionError(f"ESO consumption request failed ({request_failure(err)})") from err
         if not isinstance(result, list) or not result:
             raise ESOConnectionError("ESO returned no consumption data")
         return result

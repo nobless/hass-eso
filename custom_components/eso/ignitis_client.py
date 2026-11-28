@@ -17,6 +17,7 @@ from .const import (
     POWER_RETURNED,
 )
 from .eso_client import ESOAuthError, ESOConnectionError
+from .http_errors import request_failure
 from .meter_time import METER_TIMEZONE, hourly_timestamps, meter_timestamp
 from .readings import finite_reading
 
@@ -65,7 +66,6 @@ class IgnitisClient:
             uoid = obj.get("uoid")
             if uoid is None:
                 continue
-            _LOGGER.info("Found object: %s, address: %s", uoid, obj.get("address"))
             self._objects.append(
                 {"id": str(uoid), "name": obj.get("address") or str(uoid)}
             )
@@ -84,8 +84,7 @@ class IgnitisClient:
                 timeout=HTTP_TIMEOUT,
             )
         except requests.exceptions.RequestException as e:
-            _LOGGER.error("Ignitis login error: %s", e)
-            raise ESOConnectionError(str(e)) from e
+            raise ESOConnectionError(f"Ignitis direct login request failed ({request_failure(e)})") from e
 
     @staticmethod
     def _direct_credentials_rejected(response: requests.Response) -> bool:
@@ -109,12 +108,11 @@ class IgnitisClient:
             response.raise_for_status()
             _LOGGER.debug("Ignitis login response status: %s", response.status_code)
         except requests.exceptions.RequestException as e:
-            _LOGGER.error("Ignitis login error: %s", e)
-            raise ESOConnectionError(str(e)) from e
+            raise ESOConnectionError(f"Ignitis direct login request failed ({request_failure(e)})") from e
         try:
             return response.json()
         except ValueError as e:
-            raise ESOConnectionError(f"Invalid Ignitis login response: {e}") from e
+            raise ESOConnectionError("Invalid Ignitis login response") from e
 
     def _login_sso(self) -> dict:
         """Mint a ticket, let the e.ignitis.lt web login bind it, trade it for an
@@ -132,8 +130,7 @@ class IgnitisClient:
             )
             page.raise_for_status()
         except requests.exceptions.RequestException as e:
-            _LOGGER.error("Ignitis SSO login page error: %s", e)
-            raise ESOConnectionError(str(e)) from e
+            raise ESOConnectionError(f"Ignitis SSO login page request failed ({request_failure(e)})") from e
 
         match = SSO_TEMP_USER_DATAS_RE.search(page.text)
         if not match:
@@ -157,8 +154,7 @@ class IgnitisClient:
             )
             auth.raise_for_status()
         except requests.exceptions.RequestException as e:
-            _LOGGER.error("Ignitis SSO credential post error: %s", e)
-            raise ESOConnectionError(str(e)) from e
+            raise ESOConnectionError(f"Ignitis SSO credential request failed ({request_failure(e)})") from e
 
         # Bad credentials re-render the form with a 200 instead of redirecting,
         # so the cookie is the only success signal.
@@ -180,12 +176,11 @@ class IgnitisClient:
                 raise ESOAuthError("Ignitis refused to exchange the SSO ticket")
             response.raise_for_status()
         except requests.exceptions.RequestException as e:
-            _LOGGER.error("Ignitis SSO ticket exchange error: %s", e)
-            raise ESOConnectionError(str(e)) from e
+            raise ESOConnectionError(f"Ignitis SSO ticket exchange failed ({request_failure(e)})") from e
         try:
             return response.json()
         except ValueError as e:
-            raise ESOConnectionError(f"Invalid Ignitis login response: {e}") from e
+            raise ESOConnectionError("Invalid Ignitis login response") from e
 
     # ---- config-flow helpers ----------------------------------------------
 
@@ -201,11 +196,11 @@ class IgnitisClient:
         try:
             response.raise_for_status()
         except requests.exceptions.RequestException as e:
-            raise ESOConnectionError(str(e)) from e
+            raise ESOConnectionError(f"Ignitis login check failed ({request_failure(e)})") from e
         try:
             return bool(response.json().get("token"))
         except ValueError as e:
-            raise ESOConnectionError(f"Invalid Ignitis response: {e}") from e
+            raise ESOConnectionError("Invalid Ignitis response") from e
 
     def discover_objects(self) -> list[dict]:
         self.login()
@@ -244,10 +239,12 @@ class IgnitisClient:
             if response.status_code in (401, 403):
                 raise ESOAuthError("Ignitis rejected the API token")
             response.raise_for_status()
-            _LOGGER.debug("Got fetch response: %s", response.text)
             return response.json()
         except requests.exceptions.RequestException as e:
-            _LOGGER.error("Ignitis fetch error: %s", e)
+            _LOGGER.warning(
+                "Ignitis object %s: request for %s to %s failed (%s)",
+                obj, first, last, request_failure(e),
+            )
             return {}
 
     def fetch_dataset(self, obj: str, date: datetime) -> dict | None:
@@ -294,7 +291,7 @@ class IgnitisClient:
         for index, (start, end) in enumerate(chunks, start=1):
             if index > 1:
                 time.sleep(1)
-            _LOGGER.info(
+            _LOGGER.debug(
                 "Ignitis: fetching %s..%s (chunk %d of %d)",
                 start,
                 end,

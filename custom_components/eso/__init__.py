@@ -87,6 +87,7 @@ from .const import (
 from .eso_client import (
     ESOAuthError,
     ESOClient,
+    ESOError,
     ESOManualCodeRequired,
     session_filename,
 )
@@ -200,11 +201,8 @@ def _missing_hours(dataset: dict, day: date, obj: dict) -> dict[str, int]:
 
 
 def _missing_days(dataset: dict, first: date, last: date, obj: dict) -> list[date]:
-    return [
-        day
-        for offset in range((last - first).days + 1)
-        if any(_missing_hours(dataset, day := first + timedelta(days=offset), obj).values())
-    ]
+    days = (first + timedelta(days=offset) for offset in range((last - first).days + 1))
+    return [day for day in days if any(_missing_hours(dataset, day, obj).values())]
 
 
 class IgnitisRecoveryData(TypedDict):
@@ -228,11 +226,13 @@ def _parse_stored_day(raw_day: str | None) -> date | None:
 
 
 def _entry_objects(entry: ESOConfigEntry) -> list[dict]:
-    """Return the configured objects (one per subentry) as object dicts."""
+    """Return the configured objects with IDs reserved for this loaded entry."""
+    object_ids = entry.runtime_data.object_ids
     return [
-        {**subentry.data, STATISTIC_OBJECT_ID: entry.runtime_data.object_ids[str(subentry.data[CONF_ID])]}
+        {**subentry.data, STATISTIC_OBJECT_ID: object_ids[object_id]}
         for subentry in entry.subentries.values()
         if subentry.subentry_type == SUBENTRY_TYPE_OBJECT
+        and (object_id := str(subentry.data[CONF_ID])) in object_ids
     ]
 
 
@@ -410,6 +410,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                         await async_queue_pending_day(
                             now.astimezone(METER_TIMEZONE).date() - timedelta(days=1)
                         )
+                    _LOGGER.exception("[%s %s] Import aborted", provider, entry.entry_id)
                     raise
         return False
 
@@ -458,21 +459,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         failed = False
         auth_failed = False
         try:
-            _LOGGER.info("Logging in to %s...", provider.upper())
+            _LOGGER.debug("[%s] Authenticating before import", account)
             await hass.async_add_executor_job(client.login)
         except ESOManualCodeRequired:
-            _LOGGER.info("ESO session expired. Enter a fresh code in Home Assistant.")
+            _LOGGER.info("[%s] Session expired. Enter a fresh code in Home Assistant.", account)
             entry.async_start_reauth(hass)
             return False
         except ESOAuthError as err:
-            _LOGGER.error("Authentication failed: %s. Reconfigure the integration to update credentials.", err)
+            _LOGGER.error("[%s] Authentication failed: %s. Reconfigure the account.", account, err)
             auth_failed = True
-        except Exception as err:
-            _LOGGER.error("%s login error: %s", provider.upper(), err)
+        except ESOError as err:
+            _LOGGER.warning("[%s] Login failed: %s", account, err)
+            failed = True
+        except Exception:
+            _LOGGER.exception("[%s] Unexpected login failure", account)
             failed = True
         # Fetching after a failed login can reuse credentials from an earlier run.
         for obj in objects if not (auth_failed or failed) else []:
-            _LOGGER.info("Fetching %s dataset [%s]", provider.upper(), obj[CONF_NAME])
+            _LOGGER.debug("[%s] Fetching object %s", account, obj[CONF_ID])
             try:
                 if date_from is not None:
                     await hass.async_add_executor_job(
@@ -487,11 +491,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 entry.async_start_reauth(hass)
                 return False
             except ESOAuthError as err:
-                _LOGGER.error("Authentication failed for %s: %s. Reconfigure the integration to update credentials.", obj[CONF_NAME], err)
+                _LOGGER.error("[%s] Object %s: authentication failed (%s)", account, obj[CONF_ID], err)
                 auth_failed = True
                 break
-            except Exception as err:
-                _LOGGER.error("%s fetch dataset error [%s]: %s", provider.upper(), obj[CONF_NAME], err)
+            except ESOError as err:
+                _LOGGER.warning("[%s] Object %s: fetch failed (%s)", account, obj[CONF_ID], err)
+                failed = True
+                continue
+            except Exception:
+                _LOGGER.exception("[%s] Object %s: unexpected fetch failure", account, obj[CONF_ID])
                 failed = True
                 continue
             if unloaded or hass.is_stopping:
@@ -601,8 +609,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         elif not auth_failed and retry < max_retries:
             retry_at = dt_util.now() + timedelta(seconds=retry_delay)
             _LOGGER.warning(
-                "Fetch failed, will retry at %s (attempt %d/%d)",
-                retry_at.isoformat(), retry + 1, max_retries,
+                "[%s] Retrying %s at %s (retry %d/%d)",
+                account, target_day, retry_at.isoformat(), retry + 1, max_retries,
             )
 
             async def _retry(_now: datetime) -> None:
@@ -615,9 +623,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 retry_cancel()
             retry_cancel = async_call_later(hass, retry_delay, _retry)
         elif pending_store is not None:
-            _LOGGER.warning("Queued incomplete Ignitis day %s for recovery", target_day)
+            _LOGGER.warning("[%s] Retained %s in the recovery queue", account, target_day)
         elif not auth_failed:
-            _LOGGER.error("Fetch failed, postponing fetch for next day")
+            _LOGGER.error("[%s] Import for %s remains incomplete after retries", account, target_day)
         return complete
 
     daily_import_cancel = None
@@ -632,7 +640,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             async_run_scheduled_import,
             next_run,
         )
-        _LOGGER.info("Next daily import scheduled for %s", next_run.isoformat())
+        _LOGGER.info("[%s %s] Next import at %s", provider, entry.entry_id, next_run.isoformat())
 
     async def async_run_scheduled_import(now: datetime) -> None:
         nonlocal daily_import_cancel
@@ -767,12 +775,10 @@ async def async_insert_statistics(
         if obj.get(data_type) is False:
             continue
         statistic_id = _statistic_id(obj, data_type)
-        _LOGGER.debug("Statistic ID for %s is %s", obj[CONF_NAME], statistic_id)
         mapped_consumption_type = ENERGY_TYPE_MAP[data_type]
         generation_data = dataset.get(mapped_consumption_type)
         if not generation_data:
             continue
-        _LOGGER.debug("Received data for %s: %s", statistic_id, generation_data)
         metadata = StatisticMetaData(
             has_sum=True,
             mean_type=StatisticMeanType.NONE,
@@ -782,11 +788,10 @@ async def async_insert_statistics(
             unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
             unit_class="energy",
         )
-        _LOGGER.debug("Preparing long-term statistics for %s", statistic_id)
         statistics = await _async_get_statistics(
             hass, metadata, generation_data, repair_following=repair_following
         )
-        _LOGGER.debug("Generated statistics for %s: %s", statistic_id, statistics)
+        _LOGGER.debug("Queuing %d rows for %s", len(statistics), statistic_id)
         async_add_external_statistics(hass, metadata, statistics)
 
 
@@ -878,7 +883,6 @@ async def get_previous_sum(
         _LOGGER.debug("No history sum found")
         return 0.0
     sum_ = rows[-1].get("sum") or 0.0
-    _LOGGER.debug("History sum for %s = %s", statistic_id, sum_)
     return sum_
 
 
@@ -972,11 +976,7 @@ async def _async_insert_cost_series(
     cost_stats = await _async_get_statistics(
         hass, cost_metadata, costs, repair_following=repair_following
     )
-    _LOGGER.debug(
-        "Generated cost statistics for %s: %s",
-        statistic_id,
-        cost_stats,
-    )
+    _LOGGER.debug("Queuing %d cost rows for %s", len(cost_stats), statistic_id)
     async_add_external_statistics(hass, cost_metadata, cost_stats)
 
 
@@ -1008,7 +1008,7 @@ async def async_insert_export_balance_statistics(
             minute=0, second=0, microsecond=0
         ) - timedelta(hours=1)
     statistics = [StatisticData(start=start, state=balance, sum=balance)]
-    _LOGGER.debug("Generated export balance statistics for %s: %s", statistic_id, statistics)
+    _LOGGER.debug("Queuing export balance for %s at %s", statistic_id, start)
     async_add_external_statistics(hass, metadata, statistics)
 
 
