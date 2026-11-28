@@ -76,11 +76,11 @@ from .const import (
     SERVICE_IMPORT_NOW,
     SESSION_FILE,
     SUBENTRY_TYPE_OBJECT,
-    TIMEZONE,
     signal_stored_updated,
 )
 from .eso_client import ESOAuthError, ESOClient
 from .ignitis_client import IgnitisClient
+from .meter_time import METER_TIMEZONE, day_start, hourly_timestamps, utc_hour
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -173,21 +173,17 @@ def _next_import_time(now: datetime, provider: str) -> datetime:
     return start + timedelta(seconds=random.randint(0, DAILY_IMPORT_WINDOW_SECONDS))
 
 
-def _expected_hourly_points(day: date) -> int:
-    tz = dt_util.get_time_zone(TIMEZONE)
-    start = datetime(day.year, day.month, day.day, tzinfo=tz)
-    nxt = start + timedelta(days=1)
-    return round((nxt.timestamp() - start.timestamp()) / 3600)
-
-
-def _need_retry(dataset: dict | None, target_day: date) -> bool:
+def _need_retry(dataset: dict | None, target_day: date, obj: dict) -> bool:
     if not dataset:
         return True
-    expected = _expected_hourly_points(target_day)
-    for data_type in [CONF_CONSUMED, CONF_RETURNED]:
-        if len(dataset.get(ENERGY_TYPE_MAP[data_type], {})) < expected:
-            return True
-    return False
+    expected = set(hourly_timestamps(target_day))
+    # A full count can still describe the wrong date, or contain a gap filled
+    # by an extra point. Check each enabled series against the exact UTC hours.
+    return any(
+        not expected.issubset(dataset.get(ENERGY_TYPE_MAP[data_type], {}))
+        for data_type in (CONF_CONSUMED, CONF_RETURNED)
+        if obj.get(data_type) is not False
+    )
 
 
 def _entry_objects(entry: ESOConfigEntry) -> list[dict]:
@@ -306,10 +302,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                         client.fetch_dataset_range,
                         obj[CONF_ID],
                         date_from,
-                        date_to or now,
+                        date_to or now.astimezone(METER_TIMEZONE),
                     )
                 else:
-                    await hass.async_add_executor_job(client.fetch_dataset, obj[CONF_ID], now)
+                    await hass.async_add_executor_job(client.fetch_dataset, obj[CONF_ID], now.astimezone(METER_TIMEZONE))
             except ESOAuthError as err:
                 _LOGGER.error("Authentication failed for %s: %s. Reconfigure the integration to update credentials.", obj[CONF_NAME], err)
                 auth_failed = True
@@ -329,13 +325,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 if balance is not None:
                     entry.runtime_data.ignitis_balances[obj[CONF_ID]] = balance
                     async_dispatcher_send(hass, signal_stored_updated(entry.entry_id))
-            target_day = (now - timedelta(days=1)).date()
+            target_day = now.astimezone(METER_TIMEZONE).date() - timedelta(days=1)
             # Only the daily run can be incomplete because yesterday's data is
             # not published yet; a backfill spans days that are already closed.
             if (
                 provider == PROVIDER_IGNITIS
                 and date_from is None
-                and _need_retry(dataset, target_day)
+                and _need_retry(dataset, target_day, obj)
             ):
                 _LOGGER.warning("Received incomplete data for %s, will retry later", obj[CONF_NAME])
                 all_failed = True
@@ -457,14 +453,8 @@ def _async_register_services(hass: HomeAssistant) -> None:
         kwargs = {}
         if date_from:
             kwargs = {
-                "date_from": datetime.combine(
-                    date_from, datetime.min.time(), tzinfo=dt_util.DEFAULT_TIME_ZONE
-                ),
-                "date_to": datetime.combine(
-                    date_to, datetime.min.time(), tzinfo=dt_util.DEFAULT_TIME_ZONE
-                )
-                if date_to
-                else None,
+                "date_from": day_start(date_from),
+                "date_to": day_start(date_to) if date_to else None,
             }
         _LOGGER.info("On-demand import requested for %d account(s)", len(targets))
         for callback in targets:
@@ -533,10 +523,8 @@ async def _async_get_statistics(
 ) -> list[StatisticData]:
     statistics: list[StatisticData] = []
     sum_ = None
-    for ts, kwh in generation_data.items():
-        dt_object = datetime.fromtimestamp(ts).replace(
-            tzinfo=dt_util.get_time_zone(TIMEZONE)
-        )
+    for ts, kwh in sorted(generation_data.items()):
+        dt_object = utc_hour(ts)
         if sum_ is None:
             sum_ = await get_previous_sum(hass, metadata, dt_object)
         sum_ += kwh
@@ -597,12 +585,8 @@ async def async_insert_cost_statistics(
     series = consumption_dataset.get(ENERGY_TYPE_MAP[CONF_CONSUMED])
     if not series:
         return
-    start_time = datetime.fromtimestamp(min(series.keys())).replace(
-        tzinfo=dt_util.get_time_zone(TIMEZONE)
-    )
-    end_time = datetime.fromtimestamp(max(series.keys())).replace(
-        tzinfo=dt_util.get_time_zone(TIMEZONE)
-    )
+    start_time = utc_hour(min(series))
+    end_time = utc_hour(max(series))
     prices = await _async_generate_price_dict(hass, obj, start_time, end_time)
 
     def price_for(ts: float) -> float:
@@ -665,10 +649,8 @@ async def _async_insert_cost_series(
     )
     cost_stats: list[StatisticData] = []
     cost_sum_ = None
-    for ts, kwh in series.items():
-        dt_object = datetime.fromtimestamp(ts).replace(
-            tzinfo=dt_util.get_time_zone(TIMEZONE)
-        )
+    for ts, kwh in sorted(series.items()):
+        dt_object = utc_hour(ts)
         cost = round(kwh * price_for(ts), 5)
         if cost_sum_ is None:
             cost_sum_ = await get_previous_sum(hass, cost_metadata, dt_object)
@@ -701,13 +683,12 @@ async def async_insert_export_balance_statistics(
         unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
         unit_class="energy",
     )
-    tz = dt_util.get_time_zone(TIMEZONE)
     timestamps = list(consumption_dataset.get(ENERGY_TYPE_MAP[CONF_CONSUMED], {}))
     timestamps += list(consumption_dataset.get(ENERGY_TYPE_MAP[CONF_RETURNED], {}))
     if timestamps:
-        start = datetime.fromtimestamp(max(timestamps)).replace(tzinfo=tz)
+        start = utc_hour(max(timestamps))
     else:
-        start = datetime.now(tz=tz).replace(
+        start = dt_util.utcnow().replace(
             minute=0, second=0, microsecond=0
         ) - timedelta(hours=1)
     statistics = [StatisticData(start=start, state=balance, sum=balance)]

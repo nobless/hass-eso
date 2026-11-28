@@ -6,10 +6,10 @@ import imaplib
 import email
 from email.header import decode_header
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 import requests
 from .const import HTTP_TIMEOUT, IMAP_TIMEOUT
 from .form_parser import FormParser
+from .meter_time import METER_TIMEZONE, meter_timestamp
 from .objects_parser import (
     SelectObjectsParser,
     clean_object_name,
@@ -554,7 +554,7 @@ class ESOClient:
         drains the bank at most to 0) and the current, still-open month is
         always reported as 0 until ESO closes it."""
         series: dict[str, float] = {}
-        for d in self.fetch(obj, datetime.now(), stored=True):
+        for d in self.fetch(obj, datetime.now(METER_TIMEZONE), stored=True):
             if d.get("command") == "update_build_id":
                 self.form_parser.set("form_build_id", d["new"])
                 continue
@@ -588,7 +588,10 @@ class ESOClient:
         for record in dataset["record"]:
             try:
                 dt = datetime.strptime(record["date"], "%Y%m%d%H%M")
-                ts = dt.timestamp()
+                ts = meter_timestamp(dt, result)
+                if ts is None:
+                    _LOGGER.warning("ESO: unexpected meter hour %s", record["date"])
+                    continue
                 val = abs(float(record["value"])) if record["value"] is not None else 0.0
                 result[ts] = val
             except Exception as e:

@@ -18,6 +18,7 @@ from .const import (
     POWER_RETURNED,
 )
 from .eso_client import ESOAuthError, ESOConnectionError
+from .meter_time import METER_TIMEZONE, hourly_timestamps, meter_timestamp
 
 LOGIN_URL = "https://energy-smart-api.ignitis.lt/api/users/login"
 GENERATION_URL = "https://energy-smart-api.ignitis.lt/api/v2/objects/usage/{object}/day"
@@ -224,7 +225,8 @@ class IgnitisClient:
         if date_range is not None:
             first, last = date_range
         elif reference_date is not None:
-            first = last = (reference_date - timedelta(days=1)).date()
+            meter_day = reference_date.astimezone(METER_TIMEZONE).date()
+            first = last = meter_day - timedelta(days=1)
         else:
             raise ValueError("fetch needs either reference_date or date_range")
         try:
@@ -272,8 +274,7 @@ class IgnitisClient:
             EXPORT_BALANCE_KEY: None,
         }
         first = date_from.date()
-        tzinfo = date_to.tzinfo or date_from.tzinfo
-        last = min(date_to.date(), (datetime.now(tzinfo) - timedelta(days=1)).date())
+        last = min(date_to.date(), datetime.now(METER_TIMEZONE).date() - timedelta(days=1))
         if first > last:
             _LOGGER.warning(
                 "Ignitis: no published data for %s..%s yet (data is available "
@@ -332,11 +333,10 @@ class IgnitisClient:
 
         Counts hours rather than days: an 8-day window that comes back with a
         handful of hours per day is truncated just as much as one that drops the
-        days entirely. 23 is the low bound because the March DST switch has a
-        legitimately short day.
+        days entirely. The elapsed hour count varies on DST transition days.
         """
         timestamps = set(parsed[POWER_CONSUMED]) | set(parsed[POWER_RETURNED])
-        hours = Counter(datetime.fromtimestamp(ts).date() for ts in timestamps)
+        hours = Counter(datetime.fromtimestamp(ts, METER_TIMEZONE).date() for ts in timestamps)
         expected = {
             start + timedelta(days=offset) for offset in range((end - start).days + 1)
         }
@@ -344,7 +344,7 @@ class IgnitisClient:
         if missing := sorted(str(day) for day in expected - set(hours)):
             parts.append(f"no data for {', '.join(missing)}")
         if short := sorted(
-            f"{day} ({hours[day]}h)" for day in expected & set(hours) if hours[day] < 23
+            f"{day} ({hours[day]}h)" for day in expected & set(hours) if hours[day] < len(hourly_timestamps(day))
         ):
             parts.append(f"partial days {', '.join(short)}")
         return "; ".join(parts) or None
@@ -380,9 +380,12 @@ class IgnitisClient:
                     _LOGGER.warning("Ignitis returned a non-finite export balance")
         for record in dataset.get("data", []):
             try:
-                timestamp = datetime.strptime(
-                    record["startTime"], "%Y-%m-%d %H:%M:%S"
-                ).timestamp()
+                timestamp = meter_timestamp(
+                    datetime.fromisoformat(record["startTime"]), result[POWER_CONSUMED]
+                )
+                if timestamp is None:
+                    _LOGGER.warning("Ignitis: unexpected meter hour %s", record["startTime"])
+                    continue
                 result[POWER_CONSUMED][timestamp] = record.get("consumed") or 0.0
                 result[POWER_RETURNED][timestamp] = record.get("supplied") or 0.0
             except Exception as e:  # noqa: BLE001
