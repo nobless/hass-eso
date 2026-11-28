@@ -26,20 +26,25 @@ def meter_timestamp(wall_time: datetime, seen: dict) -> float | None:
     """Choose the next valid instant for an hourly label in provider order."""
     if wall_time.tzinfo is not None:
         # Prefer an explicit offset whenever the provider supplies one.
-        return wall_time.timestamp()
+        timestamp = wall_time.timestamp()
+    else:
+        timestamp = wall_time.replace(tzinfo=METER_TIMEZONE, fold=0).timestamp()
+        # A spring-forward label may look valid with tzinfo attached even though
+        # no instant maps back to it. Drop it instead of overwriting a real hour.
+        if datetime.fromtimestamp(timestamp, METER_TIMEZONE).replace(tzinfo=None) != wall_time:
+            return None
 
-    first = wall_time.replace(tzinfo=METER_TIMEZONE, fold=0).timestamp()
-    # A spring-forward label may look valid with tzinfo attached even though
-    # no instant maps back to it. Drop it instead of overwriting a real hour.
-    if datetime.fromtimestamp(first, METER_TIMEZONE).replace(tzinfo=None) != wall_time:
-        return None
+        second = wall_time.replace(tzinfo=METER_TIMEZONE, fold=1).timestamp()
+        if timestamp != second and timestamp in seen:
+            # The provider does not identify the fold on naive duplicate labels.
+            # Assign the earlier and later instant in the order they were returned.
+            if second in seen:
+                return None
+            timestamp = second
 
-    second = wall_time.replace(tzinfo=METER_TIMEZONE, fold=1).timestamp()
-    if first != second and first in seen:
-        # The provider does not identify the fold on naive duplicate labels.
-        # Assign the earlier and later instant in the order they were returned.
-        return second if second not in seen else None
-    return first
+    # Recorder rejects the whole batch if any row starts between UTC hours.
+    # Discard malformed rows without rounding them onto a valid meter reading.
+    return timestamp if timestamp % 3600 == 0 else None
 
 
 def utc_hour(timestamp: float) -> datetime:
