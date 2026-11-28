@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from math import isfinite
 from pathlib import Path
+from typing import TypedDict
 
 import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
@@ -203,8 +204,24 @@ def _missing_days(dataset: dict, first: date, last: date, obj: dict) -> list[dat
     ]
 
 
-def _pending_days_store(hass: HomeAssistant, entry: ESOConfigEntry) -> Store[list[str]]:
+class IgnitisRecoveryData(TypedDict):
+    pending_days: list[str]
+    last_attempted_day: str | None
+
+
+def _pending_days_store(
+    hass: HomeAssistant, entry: ESOConfigEntry
+) -> Store[IgnitisRecoveryData | list[str]]:
     return Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.pending_days")
+
+
+def _parse_stored_day(raw_day: str | None) -> date | None:
+    if raw_day is not None:
+        try:
+            return date.fromisoformat(raw_day)
+        except (TypeError, ValueError):
+            _LOGGER.warning("Ignoring an invalid date in the Ignitis recovery state")
+    return None
 
 
 def _entry_objects(entry: ESOConfigEntry) -> list[dict]:
@@ -295,22 +312,52 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
     retry_cancel = None
     pending_store = _pending_days_store(hass, entry) if provider == PROVIDER_IGNITIS else None
     pending_days: set[date] = set()
+    last_attempted_day: date | None = None
     if pending_store is not None:
-        for raw_day in await pending_store.async_load() or []:
-            try:
-                pending_days.add(date.fromisoformat(raw_day))
-            except (TypeError, ValueError):
-                _LOGGER.warning("Ignoring malformed Ignitis pending day: %r", raw_day)
+        recovery = await pending_store.async_load()
+        # Older installations stored only the list of missed dates.
+        raw_pending = recovery if isinstance(recovery, list) else (recovery or {}).get("pending_days", [])
+        pending_days = {day for value in raw_pending if (day := _parse_stored_day(value)) is not None}
+        if isinstance(recovery, dict):
+            last_attempted_day = _parse_stored_day(recovery.get("last_attempted_day"))
+        if last_attempted_day is None:
+            last_attempted_day = max(pending_days, default=None)
 
     async def async_save_pending_days() -> None:
         if pending_store is not None and not unloaded:
-            await pending_store.async_save([day.isoformat() for day in sorted(pending_days)])
+            await pending_store.async_save({
+                "pending_days": [day.isoformat() for day in sorted(pending_days)],
+                "last_attempted_day": last_attempted_day.isoformat() if last_attempted_day else None,
+            })
+
+    async def async_track_ignitis_day(now: datetime) -> None:
+        nonlocal last_attempted_day
+        if pending_store is None:
+            return
+        target = now.astimezone(METER_TIMEZONE).date() - timedelta(days=1)
+        if last_attempted_day is not None and target <= last_attempted_day:
+            return
+        # A stopped HA instance never creates a retry timer. Reconstruct the
+        # unattempted dates from the durable cursor, keeping the recovery bound.
+        first = target
+        if last_attempted_day is not None:
+            horizon = target - timedelta(days=IGNITIS_MAX_PENDING_DAYS - 1)
+            first = max(last_attempted_day + timedelta(days=1), horizon)
+        pending_days.update(
+            first + timedelta(days=offset) for offset in range((target - first).days + 1)
+        )
+        last_attempted_day = target
+        # Persist before the fetch so a restart mid-import also leaves a gap to recover.
+        await async_save_pending_days()
+        if first < target:
+            _LOGGER.info(
+                "[Ignitis %s] Queued %d unattempted days (%s to %s) for recovery",
+                entry.entry_id, (target - first).days, first, target - timedelta(days=1),
+            )
 
     async def async_queue_pending_day(day: date) -> None:
         if pending_store is None or unloaded or day in pending_days:
             return
-        # Persist on the first failure. A restart can cancel a short retry
-        # before it exhausts its attempts, and that day still needs recovery.
         pending_days.add(day)
         await async_save_pending_days()
 
@@ -346,6 +393,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 # External statistics are queued asynchronously. A new import
                 # must read the previous import's committed sums as its anchor.
                 await get_instance(hass).async_block_till_done()
+                if date_from is None and retry == 0:
+                    await async_track_ignitis_day(now)
                 if recover_pending and pending_days:
                     try:
                         await async_recover_pending_days(now)
@@ -384,6 +433,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                     await get_instance(hass).async_block_till_done()
                     pending_days.discard(day)
                     await async_save_pending_days()
+                    _LOGGER.info("[Ignitis %s] Recovered %s", entry.entry_id, day)
             except Exception:
                 _LOGGER.exception("Ignitis recovery failed for %s; will retry later", day)
 

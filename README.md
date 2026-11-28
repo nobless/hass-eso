@@ -218,6 +218,10 @@ most 8 days per request and silently truncates anything wider). Since Ignitis pu
 only, an Ignitis range is clamped to yesterday. Expect a long Ignitis backfill to take a while — a
 request per week of history, one second apart (verified: 180 days imports in ~26 requests).
 
+Ignitis records its daily import date in Home Assistant. Once that checkpoint
+exists, the next scheduled run can recover days missed while Home Assistant was
+offline, within the last 30 days. Older gaps can be imported with a date range.
+
 A backfill imports the energy (and cost) series only. The **export balance** is skipped, because
 providers report just the balance as it stands today and no history for it — recording it during a
 backfill would file today's balance under a past hour.
