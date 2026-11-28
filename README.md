@@ -94,6 +94,10 @@ the latest code from your mailbox and submits it. To keep email traffic to a min
 it persists the authenticated session (`eso_session.json` in the HA config directory,
 valid ~3 weeks) and only performs a full login + 2FA when that session has expired.
 
+The importer considers new mailbox messages created for the current login.
+After successful authentication it removes just the used message on servers
+with UIDPLUS support. Other servers keep the message in the mailbox.
+
 A mailbox is **required** — without it the integration cannot log in while 2FA is
 enforced on your account.
 

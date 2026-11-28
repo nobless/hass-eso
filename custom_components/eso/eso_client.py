@@ -4,8 +4,8 @@ import json
 import time
 import imaplib
 import email
-from email.header import decode_header
-from datetime import datetime, timedelta
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 import requests
 from .const import HTTP_TIMEOUT, IMAP_TIMEOUT
 from .form_parser import FormParser
@@ -88,8 +88,8 @@ class ESOClient:
         once-daily run almost always faces a dead session and performs a full
         login. Reuse only helps for repeated fetches in quick succession. ESO
         emails a fresh
-        code on *every* login, so the consumed OTP is deleted after use (see
-        _delete_message) to keep it from accumulating in the inbox.
+        code on *every* login. After successful authentication, servers with
+        UIDPLUS let us remove just the message that supplied that code.
         """
         self.dataset = {}
         try:
@@ -98,16 +98,16 @@ class ESOClient:
                 return
             _LOGGER.info("ESO: no valid stored session, performing full login")
             self.session = self._new_session()
-            self._full_login()
+            used_message = self._full_login()
             if self._open_consumption():
                 self._save_session()
+                if used_message is not None:
+                    self._delete_otp(*used_message)
                 _LOGGER.info("ESO: full login successful, session saved")
             else:
-                _LOGGER.error("ESO login did not reach the consumption page")
-        except requests.exceptions.RequestException as e:
-            _LOGGER.error(f"ESO login error: {e}")
-        except Exception as e:  # noqa: BLE001 - surface IMAP/parse failures too
-            _LOGGER.error(f"ESO login failed: {e}")
+                raise ESOAuthError("ESO login did not reach the consumption page")
+        except (requests.exceptions.RequestException, OSError, imaplib.IMAP4.error) as err:
+            raise ESOConnectionError(f"ESO login failed ({type(err).__name__})") from err
 
     # ---- config-flow helpers ----------------------------------------------
 
@@ -232,9 +232,13 @@ class ESOClient:
         response.raise_for_status()
         return True
 
-    def _full_login(self) -> None:
-        """Submit the username/password form. ESO redirects to the TFA page
-        and emails a one-time code, which we then retrieve and submit."""
+    def _full_login(self) -> tuple[bytes, int] | None:
+        """Submit the credentials and return the OTP message identity if used."""
+        # Config flow password validation can also email a code. Snapshot the
+        # mailbox before the password POST so an already delivered code is
+        # excluded even if both logins occur within the same second.
+        watermark = self._otp_watermark() if self.imap_config else None
+        login_started = datetime.now(UTC).replace(microsecond=0)
         response = self.session.post(
             LOGIN_URL,
             data={
@@ -252,16 +256,19 @@ class ESOClient:
             # credentials were rejected. _open_consumption() will decide.
             _LOGGER.debug("ESO: no TFA redirect, login response url=%s", response.url)
             return
-        login_started = datetime.now()
         tfa_url = response.url
         build_id = self._extract_tfa_build_id(response.text)
         if not build_id:
             _LOGGER.error("ESO: could not find TFA form_build_id on %s", tfa_url)
             return
-        code = self._fetch_otp(login_started)
-        if not code:
+        if watermark is None:
+            _LOGGER.error("ESO: 2FA required but no IMAP config provided")
+            return None
+        otp = self._fetch_otp(login_started, *watermark)
+        if otp is None:
             _LOGGER.error("ESO: did not receive a 2FA code via IMAP in time")
-            return
+            return None
+        uid, code = otp
         _LOGGER.info("ESO: submitting 2FA code")
         submit = self.session.post(
             tfa_url,
@@ -276,7 +283,7 @@ class ESOClient:
         )
         submit.raise_for_status()
         _LOGGER.debug("ESO: TFA Submit response URL: %s", submit.url)
-        _LOGGER.debug("ESO: TFA Submit HTML sample: %s", submit.text[:500])
+        return watermark[0], uid
 
     @staticmethod
     def _extract_tfa_build_id(html: str) -> str | None:
@@ -295,83 +302,105 @@ class ESOClient:
 
     # ---- IMAP one-time-code retrieval -------------------------------------
 
-    def _fetch_otp(self, login_started: datetime) -> str | None:
-        if not self.imap_config:
-            _LOGGER.error("ESO: 2FA required but no IMAP config provided")
-            return None
+    def _imap_connection(self) -> imaplib.IMAP4_SSL:
         cfg = self.imap_config
+        return imaplib.IMAP4_SSL(cfg["host"], cfg.get("port", 993), timeout=IMAP_TIMEOUT)
+
+    def _select_otp_folder(self, conn: imaplib.IMAP4_SSL, *, readonly: bool) -> bytes:
+        cfg = self.imap_config
+        conn.login(cfg["username"], cfg["password"])
+        status, _ = conn.select(cfg.get("folder", "INBOX"), readonly=readonly)
+        if status != "OK":
+            raise ESOConnectionError("Cannot open the ESO OTP mailbox folder")
+        _, data = conn.response("UIDVALIDITY")
+        if not data or not data[0]:
+            raise ESOConnectionError("ESO OTP mailbox did not report UIDVALIDITY")
+        return data[0]
+
+    def _otp_watermark(self) -> tuple[bytes, int]:
+        """Capture the first UID eligible for the next login challenge."""
+        with self._imap_connection() as conn:
+            uid_validity = self._select_otp_folder(conn, readonly=True)
+            _, data = conn.response("UIDNEXT")
+            if data and data[0]:
+                return uid_validity, int(data[0])
+            status, data = conn.uid("SEARCH", None, "ALL")
+            if status != "OK":
+                raise ESOConnectionError("Cannot read UID watermark for ESO OTP mailbox")
+            existing_uids = map(int, (data[0] or b"").split()) if data else ()
+            return uid_validity, max(existing_uids, default=0) + 1
+
+    def _fetch_otp(
+        self, login_started: datetime, uid_validity: bytes, first_uid: int
+    ) -> tuple[int, str] | None:
         deadline = time.monotonic() + OTP_POLL_TIMEOUT
-        # Only accept messages that arrived after we triggered the login,
-        # with a small clock-skew allowance, so we never reuse a stale code.
-        min_time = login_started - timedelta(minutes=2)
         while time.monotonic() < deadline:
             try:
-                code = self._poll_imap_once(cfg, min_time)
-                if code:
-                    return code
-            except Exception as e:  # noqa: BLE001
-                _LOGGER.warning("ESO: IMAP poll error: %s", e)
-            time.sleep(OTP_POLL_INTERVAL)
+                otp = self._poll_imap_once(login_started, uid_validity, first_uid)
+                if otp is not None:
+                    return otp
+            except (OSError, imaplib.IMAP4.error) as err:
+                _LOGGER.warning("ESO: IMAP poll error: %s", err)
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(OTP_POLL_INTERVAL, remaining))
         return None
 
-    def _poll_imap_once(self, cfg: dict, min_time: datetime) -> str | None:
-        conn = imaplib.IMAP4_SSL(cfg["host"], cfg.get("port", 993), timeout=IMAP_TIMEOUT)
-        try:
-            conn.login(cfg["username"], cfg["password"])
-            conn.select(cfg.get("folder", "INBOX"))
-            since = min_time.strftime("%d-%b-%Y")
-            typ, data = conn.search(None, f'(FROM "{cfg["sender"]}" SINCE {since})')
-            if typ != "OK" or not data or not data[0]:
+    def _poll_imap_once(
+        self, login_started: datetime, uid_validity: bytes, first_uid: int
+    ) -> tuple[int, str] | None:
+        with self._imap_connection() as conn:
+            if self._select_otp_folder(conn, readonly=True) != uid_validity:
+                # UIDs from the previous mailbox generation are incomparable.
+                raise ESOConnectionError("ESO OTP mailbox UIDVALIDITY changed during login")
+            sender = json.dumps(self.imap_config["sender"])
+            status, data = conn.uid("SEARCH", None, f"UID {first_uid}:*", f"FROM {sender}")
+            if status != "OK" or not data or not data[0]:
                 return None
-            ids = data[0].split()
-            # Newest first.
-            for msg_id in reversed(ids):
-                typ, msg_data = conn.fetch(msg_id, "(RFC822)")
-                if typ != "OK" or not msg_data or not msg_data[0]:
+            for uid in sorted(map(int, data[0].split()), reverse=True):
+                # IMAP ranges are unordered. If * is below first_uid, the
+                # server can still return the old last message in that range.
+                if uid < first_uid:
                     continue
-                msg = email.message_from_bytes(msg_data[0][1])
-                msg_dt = self._parse_msg_date(msg)
-                if msg_dt and msg_dt < min_time:
+                status, data = conn.uid("FETCH", str(uid), "(BODY.PEEK[])")
+                if status != "OK" or not data:
                     continue
-                code = self._extract_code(self._message_text(msg))
-                if code:
-                    # The code is single-use; remove the email so it doesn't
-                    # pile up in the inbox (ESO sends one on every login, and
-                    # its autologout forces a fresh login on each daily run).
-                    self._delete_message(conn, msg_id)
-                    return code
-            return None
-        finally:
-            try:
-                conn.logout()
-            except Exception:  # noqa: BLE001
-                pass
+                body = next((row[1] for row in data if isinstance(row, tuple)), None)
+                if not body:
+                    continue
+                msg = email.message_from_bytes(body)
+                msg_date = self._parse_msg_date(msg)
+                # A validation email can arrive after the watermark was read.
+                # Reject it by sent time as well as by mailbox UID.
+                if msg_date is None or msg_date < login_started:
+                    continue
+                if code := self._extract_code(self._message_text(msg)):
+                    return uid, code
+        return None
 
-    @staticmethod
-    def _delete_message(conn, msg_id) -> None:
-        """Delete the consumed OTP email and expunge it from the folder.
-
-        Standard IMAP delete (\\Deleted + EXPUNGE). On Gmail this removes the
-        message from the searched folder (e.g. it leaves the inbox); other
-        servers remove it outright. Best-effort: a failure here must never
-        block a successful login."""
+    def _delete_otp(self, uid_validity: bytes, uid: int) -> None:
+        """Best-effort cleanup after ESO confirms authentication."""
         try:
-            conn.store(msg_id, "+FLAGS", "\\Deleted")
-            conn.expunge()
-        except Exception as e:  # noqa: BLE001
-            _LOGGER.warning("ESO: could not delete consumed OTP email: %s", e)
+            with self._imap_connection() as conn:
+                if "UIDPLUS" not in conn.capabilities:
+                    # Plain EXPUNGE would also purge unrelated deleted mail.
+                    return
+                if self._select_otp_folder(conn, readonly=False) != uid_validity:
+                    return
+                status, _ = conn.uid("STORE", str(uid), "+FLAGS.SILENT", r"(\Deleted)")
+                if status == "OK":
+                    conn.uid("EXPUNGE", str(uid))
+        except (OSError, imaplib.IMAP4.error, ESOConnectionError) as err:
+            _LOGGER.warning("ESO: could not delete consumed OTP email: %s", err)
 
     @staticmethod
     def _parse_msg_date(msg) -> datetime | None:
-        raw = msg.get("Date")
-        if not raw:
-            return None
         try:
-            dt = email.utils.parsedate_to_datetime(raw)
-            # Compare naively in local time; strip tz to match login_started.
-            return dt.astimezone().replace(tzinfo=None)
-        except Exception:  # noqa: BLE001
+            sent = parsedate_to_datetime(msg.get("Date", ""))
+        except (TypeError, ValueError, OverflowError):
             return None
+        # RFC 5322 -0000 can yield a naive UTC datetime.
+        return sent if sent.tzinfo is not None else sent.replace(tzinfo=UTC)
 
     @staticmethod
     def _message_text(msg) -> str:
