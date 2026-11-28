@@ -4,6 +4,7 @@ import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from math import isfinite
 
 import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
@@ -586,19 +587,25 @@ async def async_insert_cost_statistics(
     if not series:
         return
     start_time = utc_hour(min(series))
-    end_time = utc_hour(max(series))
+    # Recorder excludes its end boundary. Include the final meter hour.
+    end_time = utc_hour(max(series)) + timedelta(hours=1)
     prices = await _async_generate_price_dict(hass, obj, start_time, end_time)
-
-    def price_for(ts: float) -> float:
-        return prices.get(ts, 0)
+    priced_series = {ts: kwh for ts, kwh in series.items() if ts in prices}
+    if (missing := len(series) - len(priced_series)):
+        _LOGGER.warning(
+            "Skipped %d unpriced cost hours for %s using %s",
+            missing, obj[CONF_NAME], obj[CONF_PRICE_ENTITY],
+        )
+    if not priced_series:
+        return
 
     await _async_insert_cost_series(
         hass,
         obj,
         f"{DOMAIN}:energy_{CONF_COST}_{obj[CONF_ID]}",
         f"{obj[CONF_NAME]} ({CONF_COST})",
-        series,
-        price_for,
+        priced_series,
+        prices.__getitem__,
     )
 
 
@@ -647,15 +654,8 @@ async def _async_insert_cost_series(
         unit_of_measurement=obj.get(CONF_PRICE_CURRENCY, DEFAULT_PRICE_CURRENCY),
         unit_class=None,
     )
-    cost_stats: list[StatisticData] = []
-    cost_sum_ = None
-    for ts, kwh in sorted(series.items()):
-        dt_object = utc_hour(ts)
-        cost = round(kwh * price_for(ts), 5)
-        if cost_sum_ is None:
-            cost_sum_ = await get_previous_sum(hass, cost_metadata, dt_object)
-        cost_sum_ += cost
-        cost_stats.append(StatisticData(start=dt_object, state=cost, sum=cost_sum_))
+    costs = {ts: round(kwh * price_for(ts), 5) for ts, kwh in series.items()}
+    cost_stats = await _async_get_statistics(hass, cost_metadata, costs)
     _LOGGER.debug(
         "Generated cost statistics for %s: %s",
         statistic_id,
@@ -710,7 +710,7 @@ async def _async_generate_price_dict(
         {obj[CONF_PRICE_ENTITY]},
         "hour",
         None,
-        {"state"},
+        {"state", "mean"},
     )
     price_stats = stats.get(obj[CONF_PRICE_ENTITY])
     if price_stats is None:
@@ -730,5 +730,11 @@ async def _async_generate_price_dict(
     )
     prices = {}
     for rec in price_stats:
-        prices[rec["start"]] = rec["state"]
+        # Total-class sources can expose state; measurement sensors may only
+        # expose an hourly mean. A numeric zero is a real tariff.
+        for field_name in ("state", "mean"):
+            value = rec.get(field_name)
+            if value is not None and isfinite(value):
+                prices[rec["start"]] = value
+                break
     return prices

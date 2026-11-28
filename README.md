@@ -170,6 +170,9 @@ HA entity tracking energy costs.
 To display the Cost information in the HA Energy dashboard, in the Energy configuration popup click the `Use an entity tracking
 the total costs` option and select the entity called `My House (cost)`.
 
+Hourly prices use the Recorder state when present and otherwise the hourly
+mean. Costs for hours with no recorded price are skipped and logged.
+
 If you have a flat tariff instead of an hourly price sensor, leave **price entity** empty and set a
 **fixed price** per kWh on the object; the cost statistics are then calculated from that flat rate.
 
