@@ -1,0 +1,38 @@
+{
+  "_note": "Fully synthetic and anonymous. Provider field names and response shapes reflect observed behavior. No scraped content or real account, meter, timestamp, or reading data.",
+  "direct_login": {
+    "token": "test-token",
+    "user": {
+      "objects": [
+        {
+          "uoid": 100001,
+          "address": "Test address"
+        }
+      ]
+    }
+  },
+  "empty_usage": {
+    "data": [],
+    "exportBalance": {
+      "balance": 0
+    }
+  },
+  "hourly_usage": {
+    "data": [
+      {
+        "startTime": "2020-01-02T00:00:00+02:00",
+        "consumed": 1.25,
+        "supplied": 0
+      },
+      {
+        "startTime": "2020-01-02T01:00:00+02:00",
+        "consumed": "2.5",
+        "supplied": 0.5
+      }
+    ],
+    "exportBalance": {
+      "balance": 3
+    }
+  },
+  "portal_login_html": "<form>tempUserDatasId=00000000-0000-0000-0000-00000000002a</form>"
+}

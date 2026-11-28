@@ -1,6 +1,6 @@
 """Provider contract tests with synthetic samples based on sanitized captures."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from importlib import import_module
 import json
 from pathlib import Path
@@ -9,7 +9,6 @@ from types import ModuleType
 from unittest import TestCase
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
-from uuid import UUID
 
 import requests
 
@@ -28,27 +27,15 @@ PASSWORD = "test-password"
 OBJECT_ID = "100001"
 ADDRESS = "Test address"
 TOKEN = "test-token"
-DATE_FROM = datetime(2025, 11, 27, tzinfo=eso.METER_TIMEZONE)
-DATE_TO = datetime(2025, 11, 28, tzinfo=eso.METER_TIMEZONE)
-REFERENCE_DATE = datetime(2025, 11, 29, tzinfo=eso.METER_TIMEZONE)
+DATE_FROM = datetime(2020, 1, 2, tzinfo=eso.METER_TIMEZONE)
+DATE_TO = datetime(2020, 1, 3, tzinfo=eso.METER_TIMEZONE)
+REFERENCE_DATE = datetime(2020, 1, 4, tzinfo=eso.METER_TIMEZONE)
 CONSUMPTION_URL = "https://mano.eso.lt/consumption"
 CHALLENGE_URL = "https://mano.eso.lt/user/login/tfa/test-challenge"
-ESO_FORM = f"""
-<input name="form_id" value="eso_consumption_history_form">
-<input name="form_build_id" value="test-build-id">
-<input name="form_token" value="test-form-token">
-<select name="objects[]">
-  <option value="{OBJECT_ID}">{ADDRESS}, 12345678</option>
-</select>
-"""
-ESO_CHALLENGE = """
-<form id="gpc-tfa-login-auth-form">
-  <input name="form_id" value="gpc_tfa_login_auth_form">
-  <input name="form_build_id" value="test-challenge-id">
-</form>
-"""
-IGNITIS_EMPTY_USAGE = {"data": [], "exportBalance": {"balance": 0}}
-
+# These fixtures are fully synthetic. No submitted provider data is stored here.
+FIXTURES = Path(__file__).parent / "fixtures"
+ESO_FIXTURE = json.loads((FIXTURES / "eso.json").read_text(encoding="utf-8"))
+IGNITIS_FIXTURE = json.loads((FIXTURES / "ignitis.json").read_text(encoding="utf-8"))
 
 def html_response(url, html):
     response = requests.Response()
@@ -63,35 +50,6 @@ def json_response(url, payload):
     response = html_response(url, json.dumps(payload))
     response.headers["Content-Type"] = "application/json"
     return response
-
-
-def drupal_readings(build_id, **series):
-    return json_response(
-        CONSUMPTION_URL,
-        [
-            {"command": "settings", "settings": {}},
-            {"command": "update_build_id", "new": build_id},
-            {
-                "command": "settings",
-                "settings": {
-                    "eso_consumption_history_form": {
-                        "graphics_data": {
-                            "datasets": [
-                                {
-                                    "key": key,
-                                    "record": [
-                                        {"date": timestamp, "value": value}
-                                        for timestamp, value in readings
-                                    ],
-                                }
-                                for key, readings in series.items()
-                            ]
-                        }
-                    }
-                },
-            },
-        ],
-    )
 
 
 def mock_session():
@@ -109,9 +67,9 @@ class ESOClientTests(TestCase):
         self.client = eso.ESOClient(USERNAME, PASSWORD, manual_2fa=True)
 
     def test_manual_code_unlocks_object_discovery(self):
-        page = html_response(CONSUMPTION_URL, ESO_FORM)
+        page = html_response(CONSUMPTION_URL, ESO_FIXTURE["consumption_html"])
         self.session.post.side_effect = [
-            html_response(CHALLENGE_URL, ESO_CHALLENGE),
+            html_response(CHALLENGE_URL, ESO_FIXTURE["challenge_html"]),
             page,
         ]
         self.session.get.side_effect = [page, page]
@@ -128,7 +86,7 @@ class ESOClientTests(TestCase):
         self.assertEqual(otp_request.kwargs["data"]["form_build_id"], "test-challenge-id")
 
     def test_rejected_credentials_can_return_http_200(self):
-        login = html_response("https://mano.eso.lt/", '<input name="form_id" value="login">')
+        login = html_response("https://mano.eso.lt/", ESO_FIXTURE["login_rejected_html"])
         self.session.post.return_value = login
         self.session.get.return_value = login
 
@@ -139,27 +97,17 @@ class ESOClientTests(TestCase):
 
     def test_weekly_monthly_and_custom_requests_rotate_the_drupal_build_id(self):
         self.client.cookies = {"session": "test-session"}
-        self.client.form_parser.feed(ESO_FORM)
+        self.client.form_parser.feed(ESO_FIXTURE["consumption_html"])
         self.session.post.side_effect = [
-            drupal_readings(
-                "test-weekly-id",
-                **{"P+": [("202511270000", 1.25)], "P-": [("202511270000", 0)]},
-            ),
-            drupal_readings("test-monthly-id", stored=[("2025-11", 0)]),
-            drupal_readings(
-                "test-custom-id",
-                **{
-                    "P+": [("202511280000", 2.5), ("202511270000", 0)],
-                    "P-": [("202511270000", 0), ("202511280000", 0)],
-                },
-            ),
+            json_response(CONSUMPTION_URL, ESO_FIXTURE[view])
+            for view in ("weekly", "monthly", "custom")
         ]
 
         self.assertEqual(
             self.client.fetch_dataset(OBJECT_ID, REFERENCE_DATE),
             {"P+": {DATE_FROM.timestamp(): 1.25}, "P-": {DATE_FROM.timestamp(): 0}},
         )
-        self.assertEqual(self.client.fetch_stored(OBJECT_ID), {"2025-11": 0})
+        self.assertEqual(self.client.fetch_stored(OBJECT_ID), {"2020-01": 0})
         history = self.client.fetch_dataset_range(OBJECT_ID, DATE_FROM, DATE_TO)
         self.assertEqual(
             list(history["P+"].items()),
@@ -174,7 +122,7 @@ class ESOClientTests(TestCase):
         self.assertEqual(history["P-"], {DATE_FROM.timestamp(): 0, DATE_TO.timestamp(): 0})
         self.assertEqual(custom["period"], "other")
         self.assertEqual(
-            (custom["other_start"], custom["other_end"]), ("2025-11-27", "2025-11-28")
+            (custom["other_start"], custom["other_end"]), ("2020-01-02", "2020-01-03")
         )
         self.assertEqual(
             [weekly["form_build_id"], monthly["form_build_id"], custom["form_build_id"]],
@@ -192,11 +140,11 @@ class IgnitisClientTests(TestCase):
     def test_direct_login_with_empty_daily_and_custom_usage(self):
         self.session.post.return_value = json_response(
             "https://energy-smart-api.ignitis.lt/api/users/login",
-            {"token": TOKEN, "user": {"objects": [{"uoid": int(OBJECT_ID), "address": ADDRESS}]}},
+            IGNITIS_FIXTURE["direct_login"],
         )
         self.session.get.return_value = json_response(
             f"https://energy-smart-api.ignitis.lt/api/v2/objects/usage/{OBJECT_ID}/day",
-            IGNITIS_EMPTY_USAGE,
+            IGNITIS_FIXTURE["empty_usage"],
         )
         client = ignitis.IgnitisClient(USERNAME, PASSWORD, auth_type="direct")
 
@@ -219,16 +167,28 @@ class IgnitisClientTests(TestCase):
         self.assertEqual(daily.kwargs["headers"]["X-API-KEY"], TOKEN)
         self.assertEqual(
             daily.kwargs["params"],
-            {"dateFrom": "2025-11-28", "dateTo": "2025-11-28", "interval": "hour"},
+            {"dateFrom": "2020-01-03", "dateTo": "2020-01-03", "interval": "hour"},
         )
         self.assertEqual(
             history.kwargs["params"],
-            {"dateFrom": "2025-11-27", "dateTo": "2025-11-28", "interval": "hour"},
+            {"dateFrom": "2020-01-02", "dateTo": "2020-01-03", "interval": "hour"},
+        )
+
+    def test_hourly_payload_preserves_numeric_readings_and_zero(self):
+        data = ignitis.IgnitisClient.parse_dataset(IGNITIS_FIXTURE["hourly_usage"])
+        first = DATE_FROM.timestamp()
+        second = (DATE_FROM + timedelta(hours=1)).timestamp()
+        self.assertEqual(
+            data,
+            {
+                "P+": {first: 1.25, second: 2.5},
+                "P-": {first: 0, second: 0.5},
+                "export_balance": 3,
+            },
         )
 
     def test_portal_rerender_without_session_cookie_rejects_login(self):
-        temp_user_data_id = UUID(int=42)
-        login_form = f"<form>tempUserDatasId={temp_user_data_id}</form>"
+        login_form = IGNITIS_FIXTURE["portal_login_html"]
         self.session.get.return_value = html_response(
             "https://e.ignitis.lt/sutartis/energySmart/prisijungti", login_form
         )
