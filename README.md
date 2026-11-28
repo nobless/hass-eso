@@ -248,6 +248,10 @@ data:
 ```
 
 
+# Testing
+
+See [Provider testing](docs/testing.md) to run offline tests, capture a sanitized response shape, and add synthetic fixtures.
+
 # TODO
 
  - [ ]  Test with multiple objects
