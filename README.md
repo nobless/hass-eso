@@ -146,6 +146,11 @@ Each object (metering point) exposes the following settings via **Reconfigure**:
 | fixed_price    |  float  |    no    |         | Flat price per kWh, used for cost when no price entity is set |
 | export_balance | boolean |    no    |  False  | Track the accumulated export balance reported by Ignitis     |
 
+If multiple accounts expose the same object ID, the oldest configured account
+keeps the existing Recorder and sensor IDs. The other accounts get separate
+IDs for future imports. If the accounts previously wrote into the same series,
+that shared history cannot be attributed to either account automatically.
+
 ### Stored energy (storage bank) sensor
 
 For ESO objects with **returned** enabled, the integration creates a

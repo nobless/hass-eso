@@ -90,6 +90,7 @@ from .eso_client import (
     ESOManualCodeRequired,
     session_filename,
 )
+from .identities import async_reserve_object_ids
 from .ignitis_client import IgnitisClient
 from .meter_time import METER_TIMEZONE, day_start, hourly_timestamps, utc_hour
 
@@ -97,6 +98,7 @@ _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = ["sensor"]
 IMPORT_LOCKS_KEY = f"{DOMAIN}.import_locks"
+STATISTIC_OBJECT_ID = "statistic_object_id"
 
 
 
@@ -109,6 +111,7 @@ class ESORuntimeData:
     # Latest storage-bank series per object id: {"YYYY-MM": kWh at month end}
     stored: dict[str, dict[str, float]] = field(default_factory=dict)
     ignitis_balances: dict[str, float] = field(default_factory=dict)
+    object_ids: dict[str, str] = field(default_factory=dict)
 
 
 type ESOConfigEntry = ConfigEntry[ESORuntimeData]
@@ -227,7 +230,7 @@ def _parse_stored_day(raw_day: str | None) -> date | None:
 def _entry_objects(entry: ESOConfigEntry) -> list[dict]:
     """Return the configured objects (one per subentry) as object dicts."""
     return [
-        dict(subentry.data)
+        {**subentry.data, STATISTIC_OBJECT_ID: entry.runtime_data.object_ids[str(subentry.data[CONF_ID])]}
         for subentry in entry.subentries.values()
         if subentry.subentry_type == SUBENTRY_TYPE_OBJECT
     ]
@@ -650,14 +653,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         if retry_cancel:
             retry_cancel()
 
-    schedule_daily_import(dt_util.now())
-    entry.async_on_unload(cancel_daily_import)
-    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
-
+    object_ids = await async_reserve_object_ids(hass, entry)
     entry.runtime_data = ESORuntimeData(
         client=client,
         async_import=async_import_generation,
+        object_ids=object_ids,
     )
+    schedule_daily_import(dt_util.now())
+    entry.async_on_unload(cancel_daily_import)
+    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _async_register_services(hass)
     return True
@@ -748,6 +752,10 @@ async def async_reload_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> None
     await hass.config_entries.async_reload(entry.entry_id)
 
 
+def _statistic_id(obj: dict, metric: str) -> str:
+    return f"{DOMAIN}:energy_{metric}_{obj[STATISTIC_OBJECT_ID]}"
+
+
 async def async_insert_statistics(
     hass: HomeAssistant,
     obj: dict,
@@ -758,7 +766,7 @@ async def async_insert_statistics(
     for data_type in [CONF_CONSUMED, CONF_RETURNED]:
         if obj.get(data_type) is False:
             continue
-        statistic_id = f"{DOMAIN}:energy_{data_type}_{obj[CONF_ID]}"
+        statistic_id = _statistic_id(obj, data_type)
         _LOGGER.debug("Statistic ID for %s is %s", obj[CONF_NAME], statistic_id)
         mapped_consumption_type = ENERGY_TYPE_MAP[data_type]
         generation_data = dataset.get(mapped_consumption_type)
@@ -902,7 +910,7 @@ async def async_insert_cost_statistics(
     await _async_insert_cost_series(
         hass,
         obj,
-        f"{DOMAIN}:energy_{CONF_COST}_{obj[CONF_ID]}",
+        _statistic_id(obj, CONF_COST),
         f"{obj[CONF_NAME]} ({CONF_COST})",
         priced_series,
         prices.__getitem__,
@@ -933,7 +941,7 @@ async def async_insert_fixed_price_cost_statistics(
         await _async_insert_cost_series(
             hass,
             obj,
-            f"{DOMAIN}:energy_{CONF_COST}_{data_type}_{obj[CONF_ID]}",
+            _statistic_id(obj, f"{CONF_COST}_{data_type}"),
             f"{obj[CONF_NAME]} {data_type} ({CONF_COST})",
             series,
             price_for,
@@ -981,7 +989,7 @@ async def async_insert_export_balance_statistics(
     if balance is None:
         _LOGGER.warning("Received empty export balance data for %s", obj[CONF_NAME])
         return
-    statistic_id = f"{DOMAIN}:energy_{CONF_EXPORT_BALANCE}_{obj[CONF_ID]}"
+    statistic_id = _statistic_id(obj, CONF_EXPORT_BALANCE)
     metadata = StatisticMetaData(
         has_sum=True,
         mean_type=StatisticMeanType.NONE,

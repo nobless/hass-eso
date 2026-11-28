@@ -65,7 +65,8 @@ class ESOStoredBankSensor(RestoreSensor):
         self._is_ignitis = is_ignitis
         self._obj_id: str = subentry.data[CONF_ID]
         self._obj_name: str = subentry.data.get(CONF_NAME, self._obj_id)
-        self._attr_unique_id = f"{self._obj_id}_stored_bank"
+        storage_id = entry.runtime_data.object_ids[self._obj_id]
+        self._attr_unique_id = f"{storage_id}_stored_bank"
         provider_name = "Ignitis" if is_ignitis else "ESO"
         self._attr_name = f"{provider_name} stored energy {self._obj_id}"
         self._attr_extra_state_attributes = {}
