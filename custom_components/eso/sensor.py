@@ -361,8 +361,8 @@ class ESOStoredBankSensor(RestoreSensor):
         self._obj_name: str = subentry.data.get(CONF_NAME, self._obj_id)
         storage_id = entry.runtime_data.object_ids[self._obj_id]
         self._attr_unique_id = f"{storage_id}_stored_bank"
-        provider_name = "Ignitis" if is_ignitis else "ESO"
-        self._attr_name = f"{provider_name} stored energy {self._obj_id}"
+        self._attr_has_entity_name = True
+        self._attr_name = "Stored energy"
         self._attr_extra_state_attributes = {}
 
     async def async_added_to_hass(self) -> None:
