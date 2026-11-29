@@ -43,6 +43,8 @@ class ImportNowButton(ButtonEntity):
     async def async_press(self):
         if not await self._entry.runtime_data.async_import(dt_util.now()):
             status = self._entry.runtime_data.import_status
+            if status.get("last_failure") == "awaiting_provider_data":
+                return
             reason = {
                 "reauthentication_required": "Reauthenticate ESO with a fresh email code, then retry.",
                 "recorder_timeout": "Recorder did not respond. Try again once the database is available.",

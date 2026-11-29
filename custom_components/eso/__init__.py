@@ -663,6 +663,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         missing_price_hours = 0
         account = f"{provider} {entry.entry_id}"
         failed = False
+        awaiting_ignitis_readings = False
         auth_failed = False
         rate_limited = False
         provider_delay = None
@@ -767,9 +768,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                         account, obj[CONF_ID], check_day,
                         ", ".join(f"{series}: {hours} missing hours" for series, hours in missing.items() if hours),
                     )
-                    failed = True
                     if provider == PROVIDER_IGNITIS:
+                        awaiting_ignitis_readings = True
                         continue
+                    failed = True
             elif date_from is not None:
                 # Providers may legitimately publish only part of today.
                 last_closed = min((date_to or now.astimezone(METER_TIMEZONE)).date(), target_day)
@@ -887,7 +889,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         if auth_failed or rate_limited or not objects:
             recovered.clear()
         can_recover = can_recover and not (auth_failed or rate_limited)
-        complete = not (failed or auth_failed or rate_limited)
+        complete = not (failed or auth_failed or rate_limited or awaiting_ignitis_readings)
         failure = None
         if auth_failed:
             failure = "authentication"
@@ -895,7 +897,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             failure = "rate_limited"
         elif not can_recover:
             failure = "login_failed"
-        elif failed:
+        elif failed or awaiting_ignitis_readings:
             failure = "incomplete_data"
         result = ImportResult(complete, can_recover, recovered, failure)
         if unloaded or hass.is_stopping:
@@ -949,6 +951,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             _LOGGER.warning("[%s] Retained %s in the recovery queue", account, target_day)
         elif not auth_failed and not rate_limited:
             _LOGGER.error("[%s] Import for %s remains incomplete after retries", account, target_day)
+        if (
+            awaiting_ignitis_readings and not failed
+            and result.failure == "incomplete_data"
+            and retry_cancel and retry_day == target_day
+        ):
+            result.failure = "awaiting_provider_data"
         return result
 
     daily_import_cancel = None

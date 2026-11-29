@@ -379,5 +379,6 @@ async def test_manual_ignitis_import_keeps_pending_retry(recorder_mock, hass, mo
     now = datetime.now(METER_TIMEZONE)
     assert not await entry.runtime_data.async_import(now)
     assert not await entry.runtime_data.async_import(now + timedelta(seconds=30))
+    assert entry.runtime_data.import_status["last_failure"] == "awaiting_provider_data"
     timer.assert_called_once()
     cancel.assert_not_called()
