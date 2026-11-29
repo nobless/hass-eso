@@ -174,6 +174,42 @@ class IgnitisClientTests(TestCase):
             {"dateFrom": "2020-01-02", "dateTo": "2020-01-03", "interval": "hour"},
         )
 
+    def test_empty_previous_day_does_not_prevent_historical_import(self):
+        # Only the response sequence is observed. The fixture values are synthetic.
+        usage_url = f"https://energy-smart-api.ignitis.lt/api/v2/objects/usage/{OBJECT_ID}/day"
+        self.session.get.side_effect = [
+            json_response(usage_url, IGNITIS_FIXTURE["empty_usage"]),
+            json_response(usage_url, IGNITIS_FIXTURE["hourly_usage"]),
+        ]
+        client = ignitis.IgnitisClient(USERNAME, PASSWORD, auth_type="direct")
+        client.token = TOKEN
+
+        previous = client.fetch_dataset(OBJECT_ID, REFERENCE_DATE)
+        self.assertEqual(previous, {"P+": {}, "P-": {}, "export_balance": 0})
+        with self.assertLogs(ignitis.__name__, level="WARNING") as logs:
+            historical = client.fetch_dataset_range(OBJECT_ID, DATE_FROM, DATE_FROM)
+        self.assertTrue(any("partial days" in line for line in logs.output))
+
+        first = DATE_FROM.timestamp()
+        second = (DATE_FROM + timedelta(hours=1)).timestamp()
+        self.assertEqual(
+            historical,
+            {
+                "P+": {first: 1.25, second: 2.5},
+                "P-": {first: 0, second: 0.5},
+                "export_balance": 3,
+            },
+        )
+        self.assertEqual(client.get_dataset(OBJECT_ID), historical)
+
+        daily, backfill = self.session.get.call_args_list
+        self.assertEqual(daily.args, (usage_url,))
+        self.assertEqual(backfill.args, (usage_url,))
+        self.assertEqual(
+            backfill.kwargs["params"],
+            {"dateFrom": "2020-01-02", "dateTo": "2020-01-02", "interval": "hour"},
+        )
+
     def test_hourly_payload_preserves_numeric_readings_and_zero(self):
         data = ignitis.IgnitisClient.parse_dataset(IGNITIS_FIXTURE["hourly_usage"])
         first = DATE_FROM.timestamp()
