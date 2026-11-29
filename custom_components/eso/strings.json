@@ -218,6 +218,7 @@
       "schedule": {
         "title": "Import schedule",
         "data": {
+          "use_default_run_time": "Use provider default time",
           "import_run_time": "Scheduled run time",
           "import_interval_days": "Energy import interval (days)",
           "report_interval_days": "ESO report interval (days)"

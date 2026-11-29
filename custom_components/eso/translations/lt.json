@@ -218,6 +218,7 @@
       "schedule": {
         "title": "Importavimo tvarkaraštis",
         "data": {
+          "use_default_run_time": "Naudoti numatytąjį teikėjo laiką",
           "import_run_time": "Suplanuotas paleidimo laikas",
           "import_interval_days": "Energijos duomenų importavimo intervalas (dienomis)",
           "report_interval_days": "ESO ataskaitos atnaujinimo intervalas (dienomis)"
