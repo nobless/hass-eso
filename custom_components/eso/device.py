@@ -25,4 +25,9 @@ def meter_device_info(entry, subentry) -> DeviceInfo:
         name=subentry.data.get(CONF_NAME) or str(subentry.data[CONF_ID]),
         manufacturer=account["manufacturer"],
         model="Electricity meter",
+        configuration_url=(
+            f"https://mano.eso.lt/objects/{subentry.data[CONF_ID]}"
+            if account["manufacturer"] == "ESO"
+            else None
+        ),
     )
