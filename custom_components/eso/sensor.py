@@ -501,3 +501,32 @@ class ESOImportStatusSensor(RestoreSensor):
             if key in status:
                 self._attr_extra_state_attributes[key] = status[key]
         self.async_write_ha_state()
+
+
+class ESONextRunSensor(SensorEntity):
+    """Show the next scheduled task on the meter device."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, entry, meter, key, name):
+        self._entry = entry
+        self._key = key
+        self._attr_name = name
+        self._attr_device_info = meter_device_info(entry, meter)
+        self._attr_unique_id = f"{entry.entry_id}_{meter.subentry_id}_{key}"
+
+    @property
+    def native_value(self):
+        timestamp = self._entry.runtime_data.import_status.get(self._key)
+        return dt_util.parse_datetime(timestamp) if timestamp else None
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, signal_import_status(self._entry.entry_id), self.async_write_ha_state
+            )
+        )
