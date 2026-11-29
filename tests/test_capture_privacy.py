@@ -150,6 +150,7 @@ class CapturePrivacyTests(TestCase):
         self.assertEqual(event["path"], collector.TFA_PATH)
         self.assertEqual(event["html_features"], {
             "form_id": "redacted",
+            "has_login_form": False,
             "has_form_token": True,
             "has_form_build_id": False,
             "has_otp_build_id": False,

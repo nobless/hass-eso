@@ -31,6 +31,7 @@
         "title": "Two-factor authentication (email)",
         "description": "Enter the mailbox that receives ESO codes so Home Assistant can read them automatically. For Gmail, use an App Password (https://support.google.com/accounts/answer/185833).",
         "data": {
+          "password": "ESO password (optional)",
           "imap_username": "Mailbox username",
           "imap_password": "Mailbox password",
           "host": "IMAP server host",
@@ -39,6 +40,7 @@
           "folder": "Mailbox folder"
         },
         "data_description": {
+          "password": "Enter a corrected ESO account password, or leave blank to reuse the password from the Account step.",
           "imap_username": "The mailbox login that receives ESO 2FA codes (e.g. your.name@gmail.com).",
           "imap_password": "Mailbox password. For Gmail/Google use an App Password, not your account password.",
           "host": "IMAP host, e.g. imap.gmail.com.",
@@ -108,12 +110,17 @@
     },
     "error": {
       "cannot_connect": "Failed to connect to your energy provider. Please try again.",
+      "eso_rate_limited": "ESO is limiting sign-in attempts. Wait before trying again.",
+      "eso_unexpected_page": "ESO returned an unexpected page during sign-in. Try again later or check whether ESO self-service is available.",
+      "eso_code_unavailable": "ESO did not provide a usable email-code form. Try requesting a new code.",
+      "eso_code_expired": "The ESO email-code session has ended. Submit this form to request a fresh code.",
+      "imap_failed": "Could not access the mailbox for ESO codes. Check the IMAP host, port, credentials, and folder.",
       "invalid_auth": "Invalid username or password.",
       "imap_required": "Mailbox username and password are required for two-factor authentication.",
-      "twofa_failed": "Could not complete two-factor login. Check your mailbox (IMAP) settings and that the App Password is correct.",
+      "twofa_failed": "Could not verify an ESO code automatically. Check that the login email arrived in the configured folder and that the sender matches.",
       "no_objects_selected": "Select at least one object.",
       "unknown": "Unexpected error. Check the logs for details.",
-      "invalid_otp": "The code is invalid or expired. Enter the latest six-digit code or request a new one."
+      "invalid_otp": "Enter the latest six-digit code from ESO. Leave this field blank and submit to request a new code."
     },
     "abort": {
       "already_configured": "This account is already configured.",
@@ -196,11 +203,16 @@
     },
     "error": {
       "cannot_connect": "Failed to connect to your energy provider. Please try again.",
+      "eso_rate_limited": "ESO is limiting sign-in attempts. Wait before trying again.",
+      "eso_unexpected_page": "ESO returned an unexpected page during sign-in. Try again later or check whether ESO self-service is available.",
+      "eso_code_unavailable": "ESO did not provide a usable email-code form. Try requesting a new code.",
+      "eso_code_expired": "The ESO email-code session has ended. Submit this form to request a fresh code.",
+      "imap_failed": "Could not access the mailbox for ESO codes. Check the IMAP host, port, credentials, and folder.",
       "invalid_auth": "Invalid username or password.",
       "imap_required": "Mailbox username and password are required for two-factor authentication.",
-      "twofa_failed": "Could not complete two-factor login. Check your mailbox (IMAP) settings and that the App Password is correct.",
+      "twofa_failed": "Could not verify an ESO code automatically. Check that the login email arrived in the configured folder and that the sender matches.",
       "unknown": "Unexpected error. Check the logs for details.",
-      "invalid_otp": "The code is invalid or expired. Enter the latest six-digit code or request a new one."
+      "invalid_otp": "Enter the latest six-digit code from ESO. Leave this field blank and submit to request a new code."
     }
   },
   "config_subentries": {
@@ -267,6 +279,11 @@
         "all_configured": "All discovered objects are already configured.",
         "reconfigure_successful": "Object settings were updated successfully.",
         "cannot_connect": "Failed to connect to your energy provider. Please try again.",
+        "eso_rate_limited": "ESO is limiting sign-in attempts. Wait before trying again.",
+        "eso_unexpected_page": "ESO returned an unexpected page during sign-in. Try again later or check whether ESO self-service is available.",
+        "eso_code_unavailable": "ESO did not provide a usable email-code form. Try requesting a new code.",
+        "eso_code_expired": "The ESO email-code session has ended. Reauthenticate the integration to request a fresh code.",
+        "imap_failed": "Could not access the mailbox for ESO codes. Check the IMAP host, port, credentials, and folder.",
         "invalid_auth": "The stored credentials were rejected. Under Configure, update the account password or, for Ignitis, try the other login method.",
         "twofa_failed": "Could not complete two-factor login. Check the account's mailbox (IMAP) settings.",
         "unknown": "Unexpected error. Check the logs for details.",

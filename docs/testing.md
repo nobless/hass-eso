@@ -90,6 +90,12 @@ that window. A portal credential POST that returns HTTP 200 without a session
 cookie or callback can still be an unsuccessful sign-in. Check the individual
 operation outcomes and request statuses when diagnosing a partial report.
 
+ESO's error codes distinguish a rejected sign-in, an unexpected provider page,
+a missing email-code form, a discarded challenge, throttling, and mailbox
+failures. A wrong code can be retried in the same challenge when ESO provides
+one. If the challenge ends, Home Assistant returns to the request form and
+sends a new code only when you submit it.
+
 ## Add a regression test
 
 1. Use a capture to identify the minimum response shape or status that reproduces

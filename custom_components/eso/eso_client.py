@@ -26,6 +26,7 @@ from .readings import finite_reading
 BASE_URL = "https://mano.eso.lt"
 LOGIN_URL = BASE_URL + "/?destination=/consumption"
 GENERATION_URL = BASE_URL + "/consumption?ajax_form=1&_wrapper_format=drupal_ajax"
+LOGIN_FORM_ID = "user_login_form"
 TFA_FORM_ID = "gpc_tfa_login_auth_form"
 CONSUMPTION_FORM_ID = "eso_consumption_history_form"
 # Accounts that only received access to an object through ESO's access-rights
@@ -46,6 +47,14 @@ class ESOConnectionError(ESOError):
     """Raised when the ESO service cannot be reached."""
 
 
+class ESORateLimitError(ESOConnectionError):
+    """ESO has temporarily throttled sign-in."""
+
+
+class ESOLoginPageError(ESOConnectionError):
+    """ESO returned a page the client could not identify."""
+
+
 class ESOAuthError(ESOError):
     """Raised when the supplied ESO credentials are rejected."""
 
@@ -58,8 +67,32 @@ class ESOInvalidCode(ESOAuthError):
     """ESO rejected the code or its challenge expired."""
 
 
+class ESOChallengeExpired(ESOInvalidCode):
+    """The previous challenge can no longer accept a code."""
+
+
 class ESOTwoFactorError(ESOError):
     """Raised when a 2FA code is required but could not be obtained."""
+
+class ESOCodeFormError(ESOTwoFactorError):
+    """ESO redirected to the email-code page without a usable form."""
+
+
+class ESOIMAPError(ESOTwoFactorError):
+    """The configured mailbox could not be opened or read."""
+
+
+def _check_login_response(
+    response: requests.Response, *, handled_statuses: tuple[int, ...] = ()
+) -> None:
+    url = urlsplit(response.url)
+    if url.scheme != "https" or url.netloc != urlsplit(BASE_URL).netloc:
+        raise ESOLoginPageError("ESO sign-in redirected away from the expected HTTPS site")
+    if response.status_code == 429:
+        raise ESORateLimitError("ESO is limiting sign-in attempts (HTTP 429)")
+    if response.status_code not in handled_statuses:
+        response.raise_for_status()
+
 
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -141,19 +174,16 @@ class ESOClient:
             _LOGGER.info("ESO: no valid stored session, performing full login")
             self.session = self._new_session()
             used_message = self._full_login()
-            if self._open_consumption():
-                self._save_session()
-                if used_message is not None:
-                    self._delete_otp(*used_message)
-                _LOGGER.info("ESO: full login successful, session saved")
-            else:
-                raise ESOAuthError("ESO login did not reach the consumption page")
+            self._save_session()
+            if used_message is not None:
+                self._delete_otp(*used_message)
+            _LOGGER.info("ESO: full login successful")
         except ssl.SSLCertVerificationError as err:
-            raise ESOConnectionError("IMAP TLS certificate verification failed; check the hostname and trusted CA") from err
+            raise ESOIMAPError("IMAP TLS certificate verification failed; check the hostname and trusted CA") from err
         except requests.exceptions.RequestException as err:
             raise ESOConnectionError(f"ESO login failed ({request_failure(err)})") from err
         except (OSError, imaplib.IMAP4.error) as err:
-            raise ESOConnectionError(f"ESO login failed ({type(err).__name__})") from err
+            raise ESOIMAPError(f"Cannot access the ESO code mailbox ({type(err).__name__})") from err
 
     # ---- config-flow helpers ----------------------------------------------
 
@@ -164,29 +194,24 @@ class ESOClient:
         ESO either redirects to the TFA page (2FA enabled, credentials correct) or straight to the consumption page (no 2FA).
         A re-rendered login form means the credentials were rejected.
 
-        Raises ESOConnectionError if the ESO service cannot be reached.
+        Raises a typed ESO error when the portal or challenge is unavailable.
         """
-        session = self._new_session()
         try:
-            response = session.post(
-                LOGIN_URL,
-                data={
-                    "name": self.username,
-                    "pass": self.password,
-                    "login_type": 1,
-                    "form_id": "user_login_form",
-                },
-                allow_redirects=True,
-                timeout=HTTP_TIMEOUT,
-            )
-            response.raise_for_status()
-        except requests.exceptions.RequestException as e:
-            raise ESOConnectionError(f"ESO request failed ({request_failure(e)})") from e
-        if "/user/login/tfa/" in response.url:
+            with self._new_session() as session:
+                response = self._post_credentials(session)
+        except ESOAuthError:
+            return False
+        except requests.exceptions.RequestException as err:
+            raise ESOConnectionError(f"ESO request failed ({request_failure(err)})") from err
+        if self._tfa_challenge(response) is not None:
             return True
         parser = FormParser()
         parser.feed(response.text)
-        return parser.get("form_id") == CONSUMPTION_FORM_ID
+        if CONSUMPTION_FORM_ID in parser.form_ids or PROFILE_SWITCH_RE.search(response.text):
+            return True
+        if LOGIN_FORM_ID in parser.form_ids:
+            return False
+        raise ESOLoginPageError("ESO returned an unrecognized page after the password request")
 
     def discover_objects(self) -> list[dict]:
         """Return the account's objects as ``[{"id", "name"}]``.
@@ -209,9 +234,15 @@ class ESOClient:
             raise ESOAuthError("Login did not reach the consumption page")
         try:
             response = self.session.get(LOGIN_URL, allow_redirects=True, timeout=HTTP_TIMEOUT)
-            response.raise_for_status()
+            _check_login_response(response, handled_statuses=(401,))
         except requests.exceptions.RequestException as e:
             raise ESOConnectionError(f"ESO request failed ({request_failure(e)})") from e
+        form = FormParser()
+        form.feed(response.text)
+        if response.status_code == 401 or CONSUMPTION_FORM_ID not in form.form_ids:
+            if self.manual_2fa and (response.status_code == 401 or LOGIN_FORM_ID in form.form_ids):
+                raise ESOManualCodeRequired("ESO session expired before object discovery")
+            raise ESOLoginPageError("ESO did not return the object discovery page")
         select_parser = SelectObjectsParser()
         select_parser.feed(response.text)
 
@@ -231,14 +262,24 @@ class ESOClient:
         with it via ESO access rights (delegated account)."""
         if self._load_consumption_form():
             return True
+        if self.cookies is None or LOGIN_FORM_ID in self.form_parser.form_ids:
+            return False
         if self._switch_profile():
             return self._load_consumption_form()
         return False
 
     def _load_consumption_form(self) -> bool:
-        self.form_parser = FormParser()
         response = self.session.get(LOGIN_URL, allow_redirects=True, timeout=HTTP_TIMEOUT)
-        response.raise_for_status()
+        _check_login_response(response, handled_statuses=(401,))
+        if response.status_code == 401:
+            self.form_parser = FormParser()
+            self.cookies = None
+            self._last_page_html = ""
+            return False
+        return self._read_consumption_form(response)
+
+    def _read_consumption_form(self, response: requests.Response) -> bool:
+        self.form_parser = FormParser()
         self.cookies = requests.utils.dict_from_cookiejar(self.session.cookies)
         self._last_page_html = response.text
         self.form_parser.feed(response.text)
@@ -256,7 +297,7 @@ class ESOClient:
                     BASE_URL + "/access-rights", allow_redirects=True,
                     timeout=HTTP_TIMEOUT,
                 )
-                page.raise_for_status()
+                _check_login_response(page)
             except requests.exceptions.RequestException as err:
                 _LOGGER.debug("ESO: /access-rights request failed (%s)", request_failure(err))
                 return False
@@ -268,26 +309,34 @@ class ESOClient:
             match.group(1),
             match.group(2),
         )
-        _LOGGER.info(
-            "ESO: consumption form not found, switching to delegated profile"
-            " (access right %s)",
-            match.group(1),
-        )
+        _LOGGER.info("ESO: switching to a delegated profile")
         response = self.session.get(url, allow_redirects=True, timeout=HTTP_TIMEOUT)
-        response.raise_for_status()
+        _check_login_response(response)
         return True
+
+    def _require_consumption(self, response: requests.Response, *, after_code: bool = False) -> None:
+        if self._read_consumption_form(response):
+            return
+        # An explicit login form is a rejection. A dashboard or delegated
+        # profile may still require opening the consumption page separately.
+        if LOGIN_FORM_ID not in self.form_parser.form_ids and self._open_consumption():
+            return
+        if self.cookies is None or LOGIN_FORM_ID in self.form_parser.form_ids:
+            if after_code:
+                raise ESOChallengeExpired("The ESO code session ended; request a new code")
+            raise ESOAuthError("ESO returned to the account login form")
+        raise ESOLoginPageError("ESO did not return a recognizable consumption page")
 
     def begin_manual_login(self) -> bool:
         """Start a manual login. Return True if ESO did not require a code."""
         self.session = self._new_session()
         self._manual_challenge = None
         try:
-            response = self._post_credentials()
+            response = self._post_credentials(self.session)
             self._manual_challenge = self._tfa_challenge(response)
             if self._manual_challenge is not None:
                 return False
-            if not self._open_consumption():
-                raise ESOAuthError("ESO rejected the credentials")
+            self._require_consumption(response)
         except requests.exceptions.RequestException as err:
             raise ESOConnectionError(f"ESO request failed ({request_failure(err)})") from err
         self._save_session()
@@ -296,48 +345,44 @@ class ESOClient:
     def submit_manual_code(self, code: str) -> None:
         """Complete the pending challenge using the same HTTP session."""
         if self._manual_challenge is None:
-            raise ESOInvalidCode("Request a fresh ESO code")
+            raise ESOChallengeExpired("Request a fresh ESO code")
         try:
             response = self._post_otp(*self._manual_challenge, code)
             self._manual_challenge = self._tfa_challenge(response)
-            if self._manual_challenge is not None or not self._open_consumption():
-                raise ESOInvalidCode("ESO rejected the code or it has expired")
-        except requests.exceptions.HTTPError as err:
-            if (
-                err.response is not None
-                and err.response.status_code in (400, 401, 403, 404, 410)
-            ):
-                self._manual_challenge = None
-                raise ESOInvalidCode("Request a fresh ESO code") from err
-            raise ESOConnectionError(f"ESO request failed ({request_failure(err)})") from err
+            if self._manual_challenge is not None:
+                raise ESOInvalidCode("ESO rejected the email code")
+            self._require_consumption(response, after_code=True)
+        except (ESOChallengeExpired, ESOCodeFormError):
+            self._manual_challenge = None
+            raise
         except requests.exceptions.RequestException as err:
             raise ESOConnectionError(f"ESO request failed ({request_failure(err)})") from err
         self._save_session()
 
-    def _post_credentials(self) -> requests.Response:
-        response = self.session.post(
+    def _post_credentials(self, session: requests.Session) -> requests.Response:
+        response = session.post(
             LOGIN_URL,
             data={
                 "name": self.username,
                 "pass": self.password,
                 "login_type": 1,
-                "form_id": "user_login_form",
+                "form_id": LOGIN_FORM_ID,
             },
             allow_redirects=True,
             timeout=HTTP_TIMEOUT,
         )
-        response.raise_for_status()
+        _check_login_response(response, handled_statuses=(401,))
+        if response.status_code == 401:
+            raise ESOAuthError("ESO rejected the account sign-in (HTTP 401)")
         return response
 
     def _tfa_challenge(self, response: requests.Response) -> tuple[str, str] | None:
         url = urlsplit(response.url)
         if "/user/login/tfa/" not in url.path:
             return None
-        if url.scheme != "https" or url.netloc != "mano.eso.lt":
-            raise ESOConnectionError("Unexpected ESO authentication URL")
         if build_id := self._extract_tfa_build_id(response.text):
             return response.url, build_id
-        raise ESOTwoFactorError("ESO did not return an email-code form")
+        raise ESOCodeFormError("ESO's email-code page is missing the challenge form")
 
     def _post_otp(self, url: str, build_id: str, code: str) -> requests.Response:
         response = self.session.post(
@@ -351,26 +396,37 @@ class ESOClient:
             allow_redirects=True,
             timeout=HTTP_TIMEOUT,
         )
-        response.raise_for_status()
+        expired_statuses = (401, 403, 404, 410)
+        _check_login_response(response, handled_statuses=(400, *expired_statuses))
+        if response.status_code in expired_statuses:
+            raise ESOChallengeExpired(f"ESO's email-code challenge ended (HTTP {response.status_code})")
+        if response.status_code == 400:
+            raise ESOInvalidCode("ESO rejected the email-code submission (HTTP 400)")
         return response
 
     def _full_login(self) -> tuple[bytes, int] | None:
         """Complete the automatic IMAP login and return the used message UID."""
-        # A prior validation request can send its own code. Record the
-        # mailbox watermark before the password POST starts this attempt.
+        # Record the mailbox watermark before the password POST sends a code.
         watermark = self._otp_watermark() if self.imap_config else None
         login_started = datetime.now(UTC).replace(microsecond=0)
-        challenge = self._tfa_challenge(self._post_credentials())
+        response = self._post_credentials(self.session)
+        challenge = self._tfa_challenge(response)
         if challenge is None:
+            self._require_consumption(response)
             return None
         if watermark is None:
-            _LOGGER.error("ESO: 2FA required but no IMAP config provided")
-            return None
+            raise ESOIMAPError("ESO requires an email code, but no mailbox is configured")
         otp = self._fetch_otp(login_started, *watermark)
         if otp is None:
             raise ESOTwoFactorError("Timed out waiting for the ESO email code")
         uid, code = otp
-        self._post_otp(*challenge, code)
+        try:
+            response = self._post_otp(*challenge, code)
+            if self._tfa_challenge(response) is not None:
+                raise ESOInvalidCode("ESO rejected the email code")
+            self._require_consumption(response, after_code=True)
+        except ESOInvalidCode as err:
+            raise ESOTwoFactorError("ESO rejected or expired the automatic email code") from err
         return watermark[0], uid
 
     @staticmethod
@@ -381,12 +437,9 @@ class ESOClient:
         if marker not in html:
             return None
         segment = html.split(marker, 1)[1].split("</form>", 1)[0]
-        for tag in re.findall(r"<input[^>]+>", segment):
-            if "form_build_id" in tag:
-                value = re.search(r'value="([^"]*)"', tag)
-                if value:
-                    return value.group(1)
-        return None
+        parser = FormParser()
+        parser.feed(segment)
+        return parser.get("form_build_id") or None
 
     # ---- IMAP one-time-code retrieval -------------------------------------
 
@@ -405,10 +458,10 @@ class ESOClient:
         conn.login(cfg["username"], cfg["password"])
         status, _ = conn.select(cfg.get("folder", "INBOX"), readonly=readonly)
         if status != "OK":
-            raise ESOConnectionError("Cannot open the ESO OTP mailbox folder")
+            raise ESOIMAPError("Cannot open the ESO code mailbox folder")
         _, data = conn.response("UIDVALIDITY")
         if not data or not data[0]:
-            raise ESOConnectionError("ESO OTP mailbox did not report UIDVALIDITY")
+            raise ESOIMAPError("ESO code mailbox did not report UIDVALIDITY")
         return data[0]
 
     def _otp_watermark(self) -> tuple[bytes, int]:
@@ -420,7 +473,7 @@ class ESOClient:
                 return uid_validity, int(data[0])
             status, data = conn.uid("SEARCH", None, "ALL")
             if status != "OK":
-                raise ESOConnectionError("Cannot read UID watermark for ESO OTP mailbox")
+                raise ESOIMAPError("Cannot read the ESO code mailbox message watermark")
             existing_uids = map(int, (data[0] or b"").split()) if data else ()
             return uid_validity, max(existing_uids, default=0) + 1
 
@@ -446,7 +499,7 @@ class ESOClient:
         with self._imap_connection() as conn:
             if self._select_otp_folder(conn, readonly=True) != uid_validity:
                 # UIDs from the previous mailbox generation are incomparable.
-                raise ESOConnectionError("ESO OTP mailbox UIDVALIDITY changed during login")
+                raise ESOIMAPError("ESO code mailbox changed during sign-in")
             sender = json.dumps(self.imap_config["sender"])
             status, data = conn.uid("SEARCH", None, f"UID {first_uid}:*", f"FROM {sender}")
             if status != "OK" or not data or not data[0]:
@@ -484,7 +537,7 @@ class ESOClient:
                 status, _ = conn.uid("STORE", str(uid), "+FLAGS.SILENT", r"(\Deleted)")
                 if status == "OK":
                     conn.uid("EXPUNGE", str(uid))
-        except (OSError, imaplib.IMAP4.error, ESOConnectionError) as err:
+        except (OSError, imaplib.IMAP4.error, ESOIMAPError) as err:
             _LOGGER.warning("ESO: could not delete consumed OTP email (%s)", type(err).__name__)
 
     @staticmethod

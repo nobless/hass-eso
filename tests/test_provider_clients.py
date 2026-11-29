@@ -1,6 +1,8 @@
 """Provider contract tests with synthetic samples based on sanitized captures."""
 
+from contextlib import nullcontext
 from datetime import datetime, timedelta
+from imaplib import IMAP4
 from importlib import import_module
 import json
 from pathlib import Path
@@ -37,9 +39,9 @@ FIXTURES = Path(__file__).parent / "fixtures"
 ESO_FIXTURE = json.loads((FIXTURES / "eso.json").read_text(encoding="utf-8"))
 IGNITIS_FIXTURE = json.loads((FIXTURES / "ignitis.json").read_text(encoding="utf-8"))
 
-def html_response(url, html):
+def html_response(url, html, *, status=200):
     response = requests.Response()
-    response.status_code = 200
+    response.status_code = status
     response.url = url
     response.encoding = "utf-8"
     response._content = html.encode()
@@ -94,6 +96,116 @@ class ESOClientTests(TestCase):
             self.client.begin_manual_login()
 
         self.assertEqual(self.session.post.call_count, 1)
+
+    def test_password_http_failures_are_classified_by_cause(self):
+        for status, error in (
+            (401, eso.ESOAuthError),
+            (403, eso.ESOConnectionError),
+            (429, eso.ESORateLimitError),
+            (503, eso.ESOConnectionError),
+        ):
+            with self.subTest(status=status):
+                self.session.post.return_value = html_response(eso.BASE_URL, "", status=status)
+                with self.assertRaises(error) as raised:
+                    self.client.begin_manual_login()
+                self.assertIs(type(raised.exception), error)
+
+    def test_unrecognized_http_200_page_does_not_blame_credentials(self):
+        page = html_response(eso.BASE_URL, "<h1>Fixture maintenance page</h1>")
+        self.session.post.return_value = page
+        self.session.get.return_value = page
+        with self.assertRaises(eso.ESOLoginPageError):
+            self.client.begin_manual_login()
+
+    def test_malformed_challenge_fails_password_validation(self):
+        self.session.post.return_value = html_response(
+            CHALLENGE_URL, ESO_FIXTURE["challenge_html"].replace("test-challenge-id", "")
+        )
+        with patch.object(self.client, "_new_session", return_value=nullcontext(self.session)):
+            with self.assertRaises(eso.ESOCodeFormError):
+                self.client.check_password()
+        with self.assertRaises(eso.ESOCodeFormError):
+            self.client.begin_manual_login()
+
+    def test_challenge_accepts_valid_html_with_single_quotes(self):
+        challenge = ESO_FIXTURE["challenge_html"].replace('"', "'")
+        self.session.post.return_value = html_response(CHALLENGE_URL, challenge)
+        with patch.object(self.client, "_new_session", return_value=nullcontext(self.session)):
+            self.assertTrue(self.client.check_password())
+        self.assertFalse(self.client.begin_manual_login())
+
+    def test_bad_code_preserves_the_refreshed_challenge(self):
+        challenge = ESO_FIXTURE["challenge_html"]
+        renewed = challenge.replace("test-challenge-id", "test-renewed-id")
+        self.session.post.side_effect = [
+            html_response(CHALLENGE_URL, challenge),
+            html_response(CHALLENGE_URL, renewed),
+            html_response(CONSUMPTION_URL, ESO_FIXTURE["consumption_html"]),
+        ]
+
+        self.assertFalse(self.client.begin_manual_login())
+        with self.assertRaises(eso.ESOInvalidCode) as raised:
+            self.client.submit_manual_code("123456")
+        self.assertIs(type(raised.exception), eso.ESOInvalidCode)
+        self.client.submit_manual_code("234567")
+        self.assertEqual(
+            self.session.post.call_args.kwargs["data"]["form_build_id"], "test-renewed-id"
+        )
+
+    def test_expired_code_cannot_be_resubmitted(self):
+        for expired_response in (
+            html_response(CHALLENGE_URL, "", status=410),
+            html_response(eso.BASE_URL, ESO_FIXTURE["login_rejected_html"]),
+        ):
+            with self.subTest(status=expired_response.status_code):
+                self.session.post.reset_mock()
+                self.session.post.side_effect = [
+                    html_response(CHALLENGE_URL, ESO_FIXTURE["challenge_html"]),
+                    expired_response,
+                ]
+                self.assertFalse(self.client.begin_manual_login())
+                with self.assertRaises(eso.ESOChallengeExpired):
+                    self.client.submit_manual_code("123456")
+                with self.assertRaises(eso.ESOChallengeExpired):
+                    self.client.submit_manual_code("123456")
+                self.assertEqual(self.session.post.call_count, 2)
+
+    def test_provider_failure_after_code_is_a_connection_error(self):
+        self.session.post.side_effect = [
+            html_response(CHALLENGE_URL, ESO_FIXTURE["challenge_html"]),
+            html_response(eso.BASE_URL, "<h1>Fixture dashboard</h1>"),
+        ]
+        self.session.get.return_value = html_response(CONSUMPTION_URL, "", status=403)
+        self.assertFalse(self.client.begin_manual_login())
+        with self.assertRaises(eso.ESOConnectionError):
+            self.client.submit_manual_code("123456")
+
+    def test_expired_saved_session_requests_manual_reauth(self):
+        self.session.get.return_value = html_response(eso.BASE_URL, "", status=401)
+        with patch.object(self.client, "_load_session", return_value=True):
+            with self.assertRaises(eso.ESOManualCodeRequired):
+                self.client.login()
+        self.session.post.assert_not_called()
+        self.session.get.assert_called_once()
+
+    def test_automatic_login_distinguishes_mailbox_failure_and_code_timeout(self):
+        client = eso.ESOClient(USERNAME, PASSWORD, imap_config={"test": True})
+        with patch.object(client, "_otp_watermark", side_effect=IMAP4.error("Fixture error")):
+            with self.assertRaises(eso.ESOIMAPError):
+                client.login()
+        self.session.post.assert_not_called()
+
+        self.session.post.return_value = html_response(CHALLENGE_URL, ESO_FIXTURE["challenge_html"])
+        with (
+            patch.object(client, "_otp_watermark", return_value=(b"1", 1)),
+            patch.object(client, "_fetch_otp", return_value=None),
+        ):
+            with self.assertRaisesRegex(eso.ESOTwoFactorError, "Timed out"):
+                client.login()
+
+    def test_form_tokens_are_excluded_from_debug_logs(self):
+        with self.assertNoLogs(f"{PROVIDERS}.form_parser", level="DEBUG"):
+            self.client.form_parser.feed(ESO_FIXTURE["consumption_html"])
 
     def test_weekly_monthly_and_custom_requests_rotate_the_drupal_build_id(self):
         self.client.cookies = {"session": "test-session"}

@@ -1,12 +1,11 @@
-import logging
 from html.parser import HTMLParser
 
-_LOGGER = logging.getLogger(__name__)
 
 class FormParser(HTMLParser):
     def __init__(self):
         super().__init__()
         self.form: dict = {}
+        self.form_ids: set[str] = set()
 
     def handle_starttag(self, tag: str, attrs: tuple) -> None:
         if tag != "input":
@@ -24,5 +23,8 @@ class FormParser(HTMLParser):
     def handle_input_tag(self, attrs: tuple) -> None:
         attributes = dict(attrs)
         if "name" in attributes and attributes["name"] in ["form_token", "form_build_id", "form_id"]:
-            _LOGGER.debug(f"Found required form attribute: {attributes['name']} = {attributes.get('value', '')}")
-            self.form[attributes["name"]] = attributes.get("value", "")
+            name = attributes["name"]
+            value = attributes.get("value") or ""
+            self.form[name] = value
+            if name == "form_id":
+                self.form_ids.add(value)

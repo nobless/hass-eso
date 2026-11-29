@@ -54,11 +54,17 @@ from .const import (
 )
 from .eso_client import (
     ESOAuthError,
+    ESOChallengeExpired,
     ESOClient,
+    ESOCodeFormError,
     ESOConnectionError,
     ESOError,
+    ESOIMAPError,
     ESOInvalidCode,
+    ESOLoginPageError,
     ESOManualCodeRequired,
+    ESORateLimitError,
+    ESOTwoFactorError,
     session_filename,
 )
 from .ignitis_client import IgnitisClient
@@ -254,6 +260,26 @@ def _object_subentry(obj: dict) -> ConfigSubentryData:
     )
 
 
+def _login_error(error: ESOError) -> str:
+    if isinstance(error, ESORateLimitError):
+        return "eso_rate_limited"
+    if isinstance(error, ESOLoginPageError):
+        return "eso_unexpected_page"
+    if isinstance(error, ESOCodeFormError):
+        return "eso_code_unavailable"
+    if isinstance(error, ESOChallengeExpired):
+        return "eso_code_expired"
+    if isinstance(error, ESOIMAPError):
+        return "imap_failed"
+    if isinstance(error, ESOTwoFactorError):
+        return "twofa_failed"
+    if isinstance(error, ESOConnectionError):
+        return "cannot_connect"
+    if isinstance(error, ESOAuthError):
+        return "invalid_auth"
+    return "unknown"
+
+
 class _ManualTwoFactorFlow:
     """Share the two-step ESO challenge between setup, options, and reauth."""
 
@@ -262,10 +288,12 @@ class _ManualTwoFactorFlow:
     async def async_step_manual_login(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        username, password = self._manual_credentials()
         errors: dict[str, str] = {}
         if user_input is not None:
-            self._manual_client = ESOClient(
+            username, password = self._manual_credentials()
+            if self._manual_client is not None and self._manual_client.username == username:
+                password = self._manual_client.password
+            client = ESOClient(
                 username,
                 user_input.get(CONF_PASSWORD) or password,
                 session_file=self.hass.config.path(session_filename(username, manual_2fa=True)),
@@ -273,19 +301,20 @@ class _ManualTwoFactorFlow:
             )
             try:
                 authenticated = await self.hass.async_add_executor_job(
-                    self._manual_client.begin_manual_login
+                    client.begin_manual_login
                 )
-            except ESOAuthError:
-                errors["base"] = "invalid_auth"
-            except ESOConnectionError:
-                errors["base"] = "cannot_connect"
-            except ESOError:
-                errors["base"] = "unknown"
+            except ESOError as error:
+                errors["base"] = _login_error(error)
             else:
+                self._manual_client = client
                 if authenticated:
-                    return await self._async_manual_login_complete(self._manual_client)
+                    return await self._async_manual_login_complete(client)
                 return await self.async_step_manual_otp()
 
+        return self._show_manual_login(errors)
+
+    def _show_manual_login(self, errors: dict[str, str]) -> ConfigFlowResult:
+        username, _ = self._manual_credentials()
         return self.async_show_form(
             step_id="manual_login",
             data_schema=vol.Schema({vol.Optional(CONF_PASSWORD): str}),
@@ -299,8 +328,10 @@ class _ManualTwoFactorFlow:
         errors: dict[str, str] = {}
         if user_input is not None:
             code = user_input.get(CONF_OTP_CODE, "").strip()
-            if not code or self._manual_client is None:
+            if not code:
                 return await self.async_step_manual_login()
+            if self._manual_client is None:
+                return self._show_manual_login({"base": "eso_code_expired"})
             if not re.fullmatch(r"[0-9]{6}", code):
                 errors[CONF_OTP_CODE] = "invalid_otp"
             else:
@@ -310,12 +341,12 @@ class _ManualTwoFactorFlow:
                     await self.hass.async_add_executor_job(
                         self._manual_client.submit_manual_code, code
                     )
+                except (ESOChallengeExpired, ESOCodeFormError, ESOLoginPageError) as error:
+                    return self._show_manual_login({"base": _login_error(error)})
                 except ESOInvalidCode:
                     errors[CONF_OTP_CODE] = "invalid_otp"
-                except ESOConnectionError:
-                    errors["base"] = "cannot_connect"
-                except ESOError:
-                    errors["base"] = "unknown"
+                except ESOError as error:
+                    errors["base"] = _login_error(error)
                 else:
                     return await self._async_manual_login_complete(self._manual_client)
         return self.async_show_form(
@@ -440,6 +471,8 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
             self._discovered = await self.hass.async_add_executor_job(
                 client.discover_authenticated_objects
             )
+        except ESOManualCodeRequired:
+            return self._show_manual_login({"base": "eso_code_expired"})
         except ESOError:
             return self.async_abort(reason="manual_discovery_failed")
         if not self._discovered:
@@ -458,10 +491,15 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
                 errors["base"] = "imap_required"
             else:
                 self._imap = _build_imap_config(user_input)
+                self._password = user_input.get(CONF_PASSWORD) or self._password
                 return await self.async_step_objects()
-        return self.async_show_form(
-            step_id="imap", data_schema=_imap_schema(), errors=errors
-        )
+        return self._show_imap_form(errors)
+
+    def _show_imap_form(self, errors: dict[str, str]) -> ConfigFlowResult:
+        schema = _imap_schema()
+        if errors.get("base") == "invalid_auth":
+            schema = schema.extend({vol.Optional(CONF_PASSWORD): str})
+        return self.async_show_form(step_id="imap", data_schema=schema, errors=errors)
 
     # ---- step 3: discovered objects ---------------------------------------
 
@@ -482,24 +520,13 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
                 self._discovered = await self.hass.async_add_executor_job(
                     client.discover_objects
                 )
-            except ESOConnectionError:
-                errors["base"] = "cannot_connect"
-            except ESOAuthError:
-                # Only ESO has a mailbox step to blame.
-                errors["base"] = (
-                    "twofa_failed"
-                    if self._provider == PROVIDER_ESO
-                    else "invalid_auth"
-                )
-            except ESOError:
-                errors["base"] = "unknown"
+            except ESOError as error:
+                errors["base"] = _login_error(error)
             if errors:
                 # Back to the step that owns the failing setting.
                 if self._provider == PROVIDER_IGNITIS:
                     return self._show_ignitis_auth_form(errors)
-                return self.async_show_form(
-                    step_id="imap", data_schema=_imap_schema(), errors=errors
-                )
+                return self._show_imap_form(errors)
             if not self._discovered:
                 return self.async_abort(reason="no_objects")
 
@@ -644,10 +671,8 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
                     valid = await self.hass.async_add_executor_job(
                         client.check_password
                     )
-                except ESOConnectionError:
-                    errors["base"] = "cannot_connect"
-                except ESOError:
-                    errors["base"] = "unknown"
+                except ESOError as error:
+                    errors["base"] = _login_error(error)
                 else:
                     if not valid:
                         errors["base"] = "invalid_auth"
@@ -758,10 +783,8 @@ class ESOOptionsFlow(_ManualTwoFactorFlow, OptionsFlow):
                     valid = await self.hass.async_add_executor_job(
                         client.check_password
                     )
-                except ESOConnectionError:
-                    errors["base"] = "cannot_connect"
-                except ESOError:
-                    errors["base"] = "unknown"
+                except ESOError as error:
+                    errors["base"] = _login_error(error)
                 else:
                     if not valid:
                         errors["base"] = "invalid_auth"
@@ -842,20 +865,11 @@ class ESOObjectSubentryFlow(ConfigSubentryFlow):
                 self._discovered = await self.hass.async_add_executor_job(
                     client.discover_objects
                 )
-            except ESOConnectionError:
-                return self.async_abort(reason="cannot_connect")
             except ESOManualCodeRequired:
                 entry.async_start_reauth(self.hass)
                 return self.async_abort(reason="manual_reauth_required")
-            except ESOAuthError:
-                # Only ESO has a mailbox step to blame.
-                return self.async_abort(
-                    reason="twofa_failed"
-                    if provider == PROVIDER_ESO
-                    else "invalid_auth"
-                )
-            except ESOError:
-                return self.async_abort(reason="unknown")
+            except ESOError as error:
+                return self.async_abort(reason=_login_error(error))
 
         configured = {
             sub.unique_id

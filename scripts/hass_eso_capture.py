@@ -45,7 +45,8 @@ SYNTHETIC_TIMESTAMP = "2020-01-02T00:00:00+02:00"
 NUMERIC_TEXT = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 SAFE_ERRORS = {
     "ESOAuthError", "ESOConnectionError", "ESOInvalidCode", "ESOManualCodeRequired",
-    "ESOTwoFactorError", "InvalidURL",
+    "ESOTwoFactorError", "ESOChallengeExpired", "ESOCodeFormError", "ESOIMAPError",
+    "ESOLoginPageError", "ESORateLimitError", "InvalidURL",
 }
 
 
@@ -222,6 +223,9 @@ class Capture:
                 "form_id": form.get("form_id") if form.get("form_id") in {
                     "user_login_form", self.eso.TFA_FORM_ID, self.eso.CONSUMPTION_FORM_ID
                 } else shape(form.get("form_id")),
+                "has_login_form": "user_login_form" in getattr(
+                    form, "form_ids", (form.get("form_id"),)
+                ),
                 "has_form_token": bool(form.get("form_token")),
                 "has_form_build_id": bool(form.get("form_build_id")),
                 "has_otp_build_id": bool(self.eso.ESOClient._extract_tfa_build_id(html)),
