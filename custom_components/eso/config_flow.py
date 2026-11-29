@@ -335,7 +335,7 @@ class _ManualTwoFactorFlow:
             return await self._async_manual_login_complete(client)
         # Keep the accepted password with the pending challenge, in flow memory.
         self._manual_client = client
-        return await self.async_step_manual_code_menu()
+        return self._show_manual_otp({})
 
     def _show_manual_login(self, errors: dict[str, str]) -> ConfigFlowResult:
         username, _ = self._manual_credentials()
@@ -364,10 +364,7 @@ class _ManualTwoFactorFlow:
         if user_input is not None:
             code = user_input.get(CONF_OTP_CODE, "").strip()
             if code == _OTP_RESEND_ACTION:
-                result = await self.async_step_manual_resend()
-                if result.get("step_id") == "manual_code_menu":
-                    return self._show_manual_otp({})
-                return result
+                return await self.async_step_manual_resend()
             if not code:
                 return await self.async_step_manual_code_menu()
             if self._manual_client is None:

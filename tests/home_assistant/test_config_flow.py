@@ -139,15 +139,13 @@ async def test_eso_manual_code_requests_and_resends_without_password_form(
         flow_id, {"provider": "eso", "username": ACCOUNT, "password": PASSWORD}
     )
     form = await hass.config_entries.flow.async_configure(flow_id, {"next_step_id": "manual_login"})
-    assert form["step_id"] == "manual_code_menu"
-    await hass.config_entries.flow.async_configure(flow_id, {"next_step_id": "manual_otp"})
+    assert form["step_id"] == "manual_otp"
     begin.assert_called_once()
     blank = await hass.config_entries.flow.async_configure(flow_id, {})
     assert blank["step_id"] == "manual_code_menu"
     begin.assert_called_once()
     form = await hass.config_entries.flow.async_configure(flow_id, {"next_step_id": "manual_resend"})
-    assert form["step_id"] == "manual_code_menu" and begin.call_count == 2
-    await hass.config_entries.flow.async_configure(flow_id, {"next_step_id": "manual_otp"})
+    assert form["step_id"] == "manual_otp" and begin.call_count == 2
     form = await hass.config_entries.flow.async_configure(
         flow_id, {"code": "eso-resend-code"}
     )
@@ -186,13 +184,11 @@ async def test_eso_corrected_password_stays_in_flow_until_code_passes(
     assert form["errors"]["base"] == "invalid_auth"
     corrected = "fixture-replacement"
     form = await hass.config_entries.flow.async_configure(flow_id, {"password": corrected})
-    assert form["step_id"] == "manual_code_menu"
-    await hass.config_entries.flow.async_configure(flow_id, {"next_step_id": "manual_otp"})
+    assert form["step_id"] == "manual_otp"
     form = await hass.config_entries.flow.async_configure(flow_id, {"code": "111111"})
     assert form["errors"]["code"] == "invalid_otp"
     await hass.config_entries.flow.async_configure(flow_id, {})
     await hass.config_entries.flow.async_configure(flow_id, {"next_step_id": "manual_resend"})
-    await hass.config_entries.flow.async_configure(flow_id, {"next_step_id": "manual_otp"})
     assert passwords == [PASSWORD, corrected, corrected]
     assert entry.data["password"] == PASSWORD
     result = await hass.config_entries.flow.async_configure(flow_id, {"code": "222222"})
