@@ -34,6 +34,8 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+from .device import account_device_info
+
 
 async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> None:
     """Add a stored-energy sensor for objects that track a balance."""
@@ -66,6 +68,7 @@ class ESOStoredBankSensor(RestoreSensor):
 
     def __init__(self, entry, subentry: ConfigSubentry, is_ignitis: bool) -> None:
         self._entry = entry
+        self._attr_device_info = account_device_info(entry)
         self._is_ignitis = is_ignitis
         self._obj_id: str = subentry.data[CONF_ID]
         self._obj_name: str = subentry.data.get(CONF_NAME, self._obj_id)
@@ -142,6 +145,7 @@ class ESOImportStatusSensor(RestoreSensor):
 
     def __init__(self, entry) -> None:
         self._entry = entry
+        self._attr_device_info = account_device_info(entry)
         self._attr_unique_id = f"{entry.entry_id}_import_status"
         self._attr_name = f"{entry.title} import status"
         self._attr_native_value = "waiting"
