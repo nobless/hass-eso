@@ -122,6 +122,8 @@ class ESORuntimeData:
     ignitis_balances: dict[str, float] = field(default_factory=dict)
     object_ids: dict[str, str] = field(default_factory=dict)
     latest_energy: dict[tuple[str, str], tuple[int, float]] = field(default_factory=dict)
+    async_refresh_eso_details: Callable[[str], Awaitable[bool]] | None = None
+    eso_details_refreshed: dict[str, datetime] = field(default_factory=dict)
     monthly_summaries: dict[str, dict] = field(default_factory=dict)
     energy_reports: dict[str, dict] = field(default_factory=dict)
     object_details: dict[str, dict] = field(default_factory=dict)
@@ -582,6 +584,53 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             except Exception:
                 _LOGGER.exception("Ignitis recovery failed for %s to %s", start, end)
 
+    async def async_fetch_eso_details(object_id: str) -> bool:
+        """Refresh optional portal data while the caller holds the import lock."""
+        runtime = entry.runtime_data
+        try:
+            details = await hass.async_add_executor_job(client.fetch_object_details, object_id)
+        except Exception as err:
+            _LOGGER.debug("Could not read ESO object details (%s)", type(err).__name__)
+            return False
+        meter_number = details.pop("meter_number", None)
+        if details:
+            runtime.object_details[object_id] = details
+            runtime.eso_details_refreshed[object_id] = dt_util.utcnow()
+        if not meter_number:
+            return False
+        try:
+            report = await hass.async_add_executor_job(client.fetch_energy_report, meter_number)
+        except Exception as err:
+            _LOGGER.debug("Could not read ESO energy report (%s)", type(err).__name__)
+            # Retry at the next regular import, keeping the previous report visible.
+            runtime.eso_details_refreshed.pop(object_id, None)
+            return False
+        if report:
+            runtime.energy_reports[object_id] = report
+        elif object_id in runtime.energy_reports:
+            runtime.eso_details_refreshed.pop(object_id, None)
+        return bool(report)
+
+    async def async_refresh_eso_details(object_id: str) -> bool:
+        """Fetch details and report without importing statistics."""
+        async with import_lock:
+            if unloaded or hass.is_stopping:
+                return False
+            if retry_not_before is not None and dt_util.utcnow() < retry_not_before:
+                return False
+            try:
+                await hass.async_add_executor_job(client.login)
+            except ESOManualCodeRequired:
+                entry.async_start_reauth(hass)
+                return False
+            except ESOError as err:
+                _LOGGER.debug("Could not sign in to refresh ESO details (%s)", type(err).__name__)
+                return False
+            updated = await async_fetch_eso_details(object_id)
+            if not unloaded:
+                async_dispatcher_send(hass, signal_import_status(entry.entry_id))
+            return updated
+
     async def _async_import_generation(
         now: datetime,
         retry: int = 0,
@@ -778,27 +827,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                     if summary:
                         summary["period"] = now.astimezone(METER_TIMEZONE).strftime("%Y-%m")
                         entry.runtime_data.monthly_summaries[object_id] = summary
-                if object_id not in entry.runtime_data.object_details:
-                    try:
-                        details = await hass.async_add_executor_job(
-                            client.fetch_object_details, object_id
-                        )
-                    except Exception as err:
-                        _LOGGER.debug("Could not read ESO object details (%s)", type(err).__name__)
-                    else:
-                        meter_number = details.pop("meter_number", None)
-                        if meter_number:
-                            try:
-                                report = await hass.async_add_executor_job(
-                                    client.fetch_energy_report, meter_number
-                                )
-                            except Exception as err:
-                                _LOGGER.debug("Could not read ESO energy report (%s)", type(err).__name__)
-                            else:
-                                if report:
-                                    entry.runtime_data.energy_reports[object_id] = report
-                        if details:
-                            entry.runtime_data.object_details[object_id] = details
+                refreshed = entry.runtime_data.eso_details_refreshed.get(object_id)
+                if refreshed is None or dt_util.utcnow() - refreshed >= timedelta(days=7):
+                    await async_fetch_eso_details(object_id)
             # Storage bank is an ESO portal feature; IgnitisClient has no fetch_stored
             if obj.get(CONF_RETURNED) and hasattr(client, "fetch_stored"):
                 try:
@@ -940,6 +971,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
     entry.runtime_data = ESORuntimeData(
         client=client,
         async_import=async_import_generation,
+        async_refresh_eso_details=async_refresh_eso_details if provider == PROVIDER_ESO else None,
         object_ids=object_ids,
     )
     schedule_daily_import(dt_util.now())

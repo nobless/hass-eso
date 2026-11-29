@@ -1,6 +1,9 @@
 """Manual import button for each energy account."""
 
+import asyncio
+
 from homeassistant.components.button import ButtonEntity
+from homeassistant.const import CONF_ID
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
@@ -14,8 +17,11 @@ async def async_setup_entry(hass, entry, async_add_entities):
     if not meters:
         async_add_entities([ImportNowButton(entry)])
     for index, meter in enumerate(meters):
+        entities = [ImportNowButton(entry, meter, primary=index == 0)]
+        if entry.runtime_data.async_refresh_eso_details is not None:
+            entities.append(RefreshESOReportButton(entry, meter))
         async_add_entities(
-            [ImportNowButton(entry, meter, primary=index == 0)],
+            entities,
             config_subentry_id=meter.subentry_id,
         )
 
@@ -44,3 +50,30 @@ class ImportNowButton(ButtonEntity):
                 "incomplete_data": "Some meter data or balance readings could not be imported. Check the integration logs.",
             }.get(status.get("last_failure"), "Check Import status and the integration logs.")
             raise HomeAssistantError(f"Import incomplete. {reason}")
+
+
+
+class RefreshESOReportButton(ButtonEntity):
+    """Refresh ESO portal meter details and the annual report."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Refresh ESO report"
+    _attr_icon = "mdi:refresh"
+
+    def __init__(self, entry, meter):
+        self._entry = entry
+        self._object_id = meter.data[CONF_ID]
+        self._attr_device_info = meter_device_info(entry, meter)
+        self._attr_unique_id = f"{entry.entry_id}_{meter.subentry_id}_refresh_eso_report"
+
+    async def async_press(self):
+        # Keep the lock held until the shared HTTP session finishes its requests,
+        # even if the frontend stops waiting for the button action.
+        task = self.hass.async_create_task(
+            self._entry.runtime_data.async_refresh_eso_details(self._object_id),
+            "Refresh ESO report",
+        )
+        if not await asyncio.shield(task):
+            raise HomeAssistantError(
+                "ESO report could not be refreshed. Check sign-in and the portal's selected meter."
+            )
