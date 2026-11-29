@@ -58,7 +58,7 @@
       },
       "reauth_confirm": {
         "title": "Reconfigure ESO account",
-        "description": "ESO now requires email two-factor authentication for {username}. Confirm your password and add the mailbox that receives the one-time codes. For Gmail use an App Password (https://support.google.com/accounts/answer/185833).",
+        "description": "Check the ESO account and mailbox that receive the email code for {username}. Leave the account password blank to keep the saved password. For Gmail, use an app password.",
         "data": {
           "password": "ESO password",
           "imap_username": "Mailbox username",
@@ -69,9 +69,9 @@
           "folder": "Mailbox folder"
         },
         "data_description": {
-          "password": "Your ESO account password.",
+          "password": "Leave blank to keep the saved account password.",
           "imap_username": "The mailbox login that receives ESO 2FA codes.",
-          "imap_password": "Mailbox password. For Gmail/Google use an App Password.",
+          "imap_password": "Leave blank to keep the saved mailbox password for the same server and username. For Gmail, use an app password.",
           "host": "IMAP host, e.g. imap.gmail.com.",
           "port": "IMAP SSL port, usually 993.",
           "sender": "Only emails from this address are searched for the code.",
@@ -105,6 +105,14 @@
         "description": "Enter the six-digit code ESO emailed to you. Leave this field blank and submit to return to the code request step.",
         "data": {
           "code": "Email code"
+        }
+      },
+      "ignitis_reauth": {
+        "title": "Reconnect your Ignitis account",
+        "description": "Choose the login method for {username}. Leave the password blank to keep the saved password.",
+        "data": {
+          "auth_type": "Login method",
+          "password": "New Ignitis password (optional)"
         }
       }
     },
@@ -145,10 +153,10 @@
           "folder": "Mailbox folder"
         },
         "data_description": {
-          "password": "Your provider account password.",
+          "password": "Leave blank to keep the saved account password.",
           "auth_type": "Ignitis only. Direct posts your credentials to the Energy Smart API; Self sign portal goes through e.ignitis.lt like the mobile app does.",
           "imap_username": "The mailbox login that receives ESO 2FA codes.",
-          "imap_password": "Mailbox password. For Gmail/Google use an App Password.",
+          "imap_password": "Leave blank to keep the saved mailbox password for the same server and username. For Gmail, use an app password.",
           "host": "IMAP host, e.g. imap.gmail.com.",
           "port": "IMAP SSL port, usually 993.",
           "sender": "Only emails from this address are searched for the code.",
@@ -169,10 +177,10 @@
           "folder": "Mailbox folder"
         },
         "data_description": {
-          "password": "Your provider account password.",
+          "password": "Leave blank to keep the saved account password.",
           "auth_type": "Ignitis only. Direct posts your credentials to the Energy Smart API; Self sign portal goes through e.ignitis.lt like the mobile app does.",
           "imap_username": "The mailbox login that receives ESO 2FA codes.",
-          "imap_password": "Mailbox password. For Gmail/Google use an App Password.",
+          "imap_password": "Leave blank to keep the saved mailbox password for the same server and username. For Gmail, use an app password.",
           "host": "IMAP host, e.g. imap.gmail.com.",
           "port": "IMAP SSL port, usually 993.",
           "sender": "Only emails from this address are searched for the code.",

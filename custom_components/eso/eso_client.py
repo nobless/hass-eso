@@ -187,6 +187,15 @@ class ESOClient:
 
     # ---- config-flow helpers ----------------------------------------------
 
+    def check_mailbox(self) -> None:
+        """Verify mailbox credentials and read access without requesting an email."""
+        try:
+            self._otp_watermark()
+        except ssl.SSLCertVerificationError as err:
+            raise ESOIMAPError("IMAP TLS certificate verification failed") from err
+        except (OSError, imaplib.IMAP4.error) as err:
+            raise ESOIMAPError(f"Cannot access the ESO code mailbox ({type(err).__name__})") from err
+
     def check_password(self) -> bool:
         """Validate the ESO username/password without completing 2FA.
 

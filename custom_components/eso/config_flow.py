@@ -87,44 +87,53 @@ IMAP_CODE_LABEL = "Read codes automatically via IMAP"
 MANUAL_CODE_LABEL = "Enter the email code manually"
 
 
-def _imap_schema(defaults: dict | None = None) -> vol.Schema:
-    defaults = defaults or {}
+def _imap_schema(stored: dict | None = None) -> vol.Schema:
+    stored = stored or {}
+    password_field = vol.Optional if stored.get(CONF_PASSWORD) else vol.Required
     return vol.Schema(
         {
             vol.Required(
-                CONF_IMAP_USERNAME, default=defaults.get(CONF_IMAP_USERNAME, "")
+                CONF_IMAP_USERNAME, default=stored.get(CONF_USERNAME, "")
+            ): str,
+            password_field(CONF_IMAP_PASSWORD): str,
+            vol.Required(
+                CONF_IMAP_HOST, default=stored.get(CONF_IMAP_HOST, DEFAULT_IMAP_HOST)
             ): str,
             vol.Required(
-                CONF_IMAP_PASSWORD, default=defaults.get(CONF_IMAP_PASSWORD, "")
-            ): str,
-            vol.Required(
-                CONF_IMAP_HOST, default=defaults.get(CONF_IMAP_HOST, DEFAULT_IMAP_HOST)
-            ): str,
-            vol.Required(
-                CONF_IMAP_PORT, default=defaults.get(CONF_IMAP_PORT, DEFAULT_IMAP_PORT)
+                CONF_IMAP_PORT, default=stored.get(CONF_IMAP_PORT, DEFAULT_IMAP_PORT)
             ): cv.port,
             vol.Required(
                 CONF_IMAP_SENDER,
-                default=defaults.get(CONF_IMAP_SENDER, DEFAULT_IMAP_SENDER),
+                default=stored.get(CONF_IMAP_SENDER, DEFAULT_IMAP_SENDER),
             ): str,
             vol.Required(
                 CONF_IMAP_FOLDER,
-                default=defaults.get(CONF_IMAP_FOLDER, DEFAULT_IMAP_FOLDER),
+                default=stored.get(CONF_IMAP_FOLDER, DEFAULT_IMAP_FOLDER),
             ): str,
         }
     )
 
 
-def _build_imap_config(user_input: dict) -> dict:
-    """Turn IMAP form input into a stored config block (mailbox is required)."""
-    return {
-        CONF_USERNAME: user_input[CONF_IMAP_USERNAME],
-        CONF_PASSWORD: user_input[CONF_IMAP_PASSWORD],
+def _build_imap_config(user_input: dict, stored: dict | None = None) -> dict:
+    """Keep a blank mailbox password only for the same server and username."""
+    imap = {
+        CONF_USERNAME: user_input.get(CONF_IMAP_USERNAME, ""),
+        CONF_PASSWORD: user_input.get(CONF_IMAP_PASSWORD) or "",
         CONF_IMAP_HOST: user_input.get(CONF_IMAP_HOST, DEFAULT_IMAP_HOST),
         CONF_IMAP_PORT: user_input.get(CONF_IMAP_PORT, DEFAULT_IMAP_PORT),
         CONF_IMAP_SENDER: user_input.get(CONF_IMAP_SENDER, DEFAULT_IMAP_SENDER),
         CONF_IMAP_FOLDER: user_input.get(CONF_IMAP_FOLDER, DEFAULT_IMAP_FOLDER),
     }
+
+    if (
+        not imap[CONF_PASSWORD]
+        and stored
+        and imap[CONF_USERNAME] == stored.get(CONF_USERNAME)
+        and imap[CONF_IMAP_HOST].casefold() == stored.get(CONF_IMAP_HOST, DEFAULT_IMAP_HOST).casefold()
+        and imap[CONF_IMAP_PORT] == stored.get(CONF_IMAP_PORT, DEFAULT_IMAP_PORT)
+    ):
+        imap[CONF_PASSWORD] = stored.get(CONF_PASSWORD, "")
+    return imap
 
 
 def _runtime_imap(imap: dict | None) -> dict | None:
@@ -139,6 +148,17 @@ def _runtime_imap(imap: dict | None) -> dict | None:
         "sender": imap[CONF_IMAP_SENDER],
         "folder": imap[CONF_IMAP_FOLDER],
     }
+
+
+async def _validate_credentials(hass, client: ESOClient | IgnitisClient) -> str | None:
+    try:
+        if isinstance(client, ESOClient):
+            await hass.async_add_executor_job(client.check_mailbox)
+        if not await hass.async_add_executor_job(client.check_password):
+            return "invalid_auth"
+    except ESOError as error:
+        return _login_error(error)
+    return None
 
 
 def _provider_selector() -> selector.SelectSelector:
@@ -634,6 +654,8 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
         self._reauth_entry = self.hass.config_entries.async_get_entry(
             self.context["entry_id"]
         )
+        if self._reauth_entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER) == PROVIDER_IGNITIS:
+            return await self.async_step_ignitis_reauth()
         if self._reauth_entry.data.get(CONF_MANUAL_2FA):
             return await self.async_step_manual_login()
         return await self.async_step_reauth_2fa()
@@ -650,59 +672,59 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
             },
         )
 
+    async def async_step_ignitis_reauth(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        entry = self._get_reauth_entry()
+        data = entry.data
+        auth_type = data.get(CONF_AUTH_TYPE, DEFAULT_AUTH_TYPE)
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            auth_type = user_input[CONF_AUTH_TYPE]
+            password = user_input.get(CONF_PASSWORD) or data[CONF_PASSWORD]
+            client = IgnitisClient(data[CONF_USERNAME], password, auth_type=auth_type)
+            if error := await _validate_credentials(self.hass, client):
+                errors["base"] = error
+            else:
+                return self.async_update_reload_and_abort(
+                    entry, data={**data, CONF_PASSWORD: password, CONF_AUTH_TYPE: auth_type}
+                )
+
+        return self.async_show_form(
+            step_id="ignitis_reauth",
+            data_schema=vol.Schema({
+                vol.Required(CONF_AUTH_TYPE, default=auth_type): _auth_type_selector(),
+                vol.Optional(CONF_PASSWORD): str,
+            }),
+            errors=errors,
+            description_placeholders={"username": data[CONF_USERNAME]},
+        )
+
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
-        entry = self._reauth_entry
-        assert entry is not None
+        entry = self._get_reauth_entry()
         username = entry.data[CONF_USERNAME]
-        imap = entry.data.get(CONF_IMAP) or {}
+        stored = entry.data.get(CONF_IMAP)
 
         if user_input is not None:
-            password = user_input[CONF_PASSWORD]
-            if not user_input.get(CONF_IMAP_USERNAME) or not user_input.get(
-                CONF_IMAP_PASSWORD
-            ):
+            password = user_input.get(CONF_PASSWORD) or entry.data[CONF_PASSWORD]
+            imap = _build_imap_config(user_input, stored)
+            if not imap[CONF_USERNAME] or not imap[CONF_PASSWORD]:
                 errors["base"] = "imap_required"
             else:
-                client = ESOClient(username=username, password=password)
-                try:
-                    valid = await self.hass.async_add_executor_job(
-                        client.check_password
-                    )
-                except ESOError as error:
-                    errors["base"] = _login_error(error)
+                client = ESOClient(username, password, imap_config=_runtime_imap(imap))
+                if error := await _validate_credentials(self.hass, client):
+                    errors["base"] = error
                 else:
-                    if not valid:
-                        errors["base"] = "invalid_auth"
-            if not errors:
-                return self.async_update_reload_and_abort(
-                    entry,
-                    data={
-                        **entry.data,
-                        CONF_PASSWORD: password,
-                        CONF_IMAP: _build_imap_config(user_input),
-                    },
-                )
+                    data = {**entry.data, CONF_PASSWORD: password, CONF_IMAP: imap}
+                    data.pop(CONF_MANUAL_2FA, None)
+                    return self.async_update_reload_and_abort(entry, data=data)
 
-        schema = vol.Schema(
-            {vol.Required(CONF_PASSWORD, default=entry.data.get(CONF_PASSWORD)): str}
-        ).extend(
-            _imap_schema(
-                {
-                    CONF_IMAP_USERNAME: imap.get(CONF_USERNAME, ""),
-                    CONF_IMAP_PASSWORD: imap.get(CONF_PASSWORD, ""),
-                    CONF_IMAP_HOST: imap.get(CONF_IMAP_HOST, DEFAULT_IMAP_HOST),
-                    CONF_IMAP_PORT: imap.get(CONF_IMAP_PORT, DEFAULT_IMAP_PORT),
-                    CONF_IMAP_SENDER: imap.get(CONF_IMAP_SENDER, DEFAULT_IMAP_SENDER),
-                    CONF_IMAP_FOLDER: imap.get(CONF_IMAP_FOLDER, DEFAULT_IMAP_FOLDER),
-                }
-            ).schema
-        )
         return self.async_show_form(
             step_id="reauth_confirm",
-            data_schema=schema,
+            data_schema=_imap_schema(stored).extend({vol.Optional(CONF_PASSWORD): str}),
             errors=errors,
             description_placeholders={"username": username},
         )
@@ -763,75 +785,44 @@ class ESOOptionsFlow(_ManualTwoFactorFlow, OptionsFlow):
         errors: dict[str, str] = {}
         data = self.config_entry.data
         provider = data.get(CONF_PROVIDER, DEFAULT_PROVIDER)
-        imap = data.get(CONF_IMAP) or {}
-        is_eso = provider == PROVIDER_ESO
-
+        stored_imap = data.get(CONF_IMAP)
         auth_type = data.get(CONF_AUTH_TYPE, DEFAULT_AUTH_TYPE)
+        is_eso = provider == PROVIDER_ESO
 
         if user_input is not None:
             username = data[CONF_USERNAME]
-            password = user_input[CONF_PASSWORD]
+            password = user_input.get(CONF_PASSWORD) or data[CONF_PASSWORD]
+            imap = _build_imap_config(user_input, stored_imap) if is_eso else None
             if not is_eso:
                 auth_type = user_input[CONF_AUTH_TYPE]
-            if is_eso and (not user_input.get(CONF_IMAP_USERNAME) or not user_input.get(CONF_IMAP_PASSWORD)):
+            if imap is not None and (not imap[CONF_USERNAME] or not imap[CONF_PASSWORD]):
                 errors["base"] = "imap_required"
             else:
-                client = _make_client(
-                    self.hass, provider, username, password, auth_type=auth_type
-                )
-                try:
-                    valid = await self.hass.async_add_executor_job(
-                        client.check_password
-                    )
-                except ESOError as error:
-                    errors["base"] = _login_error(error)
-                else:
-                    if not valid:
-                        errors["base"] = "invalid_auth"
+                client = _make_client(self.hass, provider, username, password, imap, auth_type)
+                if error := await _validate_credentials(self.hass, client):
+                    errors["base"] = error
             if not errors:
-                new_data: dict[str, Any] = {
-                    CONF_PROVIDER: provider,
-                    CONF_USERNAME: username,
-                    CONF_PASSWORD: password,
-                }
+                new_data = {**data, CONF_PASSWORD: password}
                 if is_eso:
-                    new_data[CONF_IMAP] = _build_imap_config(user_input)
+                    new_data[CONF_IMAP] = imap
+                    new_data.pop(CONF_MANUAL_2FA, None)
                 else:
                     new_data[CONF_AUTH_TYPE] = auth_type
-                self.hass.config_entries.async_update_entry(
-                    self.config_entry, data=new_data
-                )
+                self.hass.config_entries.async_update_entry(self.config_entry, data=new_data)
                 return self.async_create_entry(data={})
 
-        schema = vol.Schema(
-            {vol.Required(CONF_PASSWORD, default=data.get(CONF_PASSWORD)): str}
-        )
-        if not is_eso:
-            schema = schema.extend(
-                {
-                    vol.Required(
-                        CONF_AUTH_TYPE, default=auth_type
-                    ): _auth_type_selector()
-                }
-            )
+        if is_eso:
+            schema = _imap_schema(stored_imap).extend({vol.Optional(CONF_PASSWORD): str})
         else:
-            schema = schema.extend(
-                _imap_schema(
-                    {
-                        CONF_IMAP_USERNAME: imap.get(CONF_USERNAME, ""),
-                        CONF_IMAP_PASSWORD: imap.get(CONF_PASSWORD, ""),
-                        CONF_IMAP_HOST: imap.get(CONF_IMAP_HOST, DEFAULT_IMAP_HOST),
-                        CONF_IMAP_PORT: imap.get(CONF_IMAP_PORT, DEFAULT_IMAP_PORT),
-                        CONF_IMAP_SENDER: imap.get(CONF_IMAP_SENDER, DEFAULT_IMAP_SENDER),
-                        CONF_IMAP_FOLDER: imap.get(CONF_IMAP_FOLDER, DEFAULT_IMAP_FOLDER),
-                    }
-                ).schema
-            )
+            schema = vol.Schema({
+                vol.Optional(CONF_PASSWORD): str,
+                vol.Required(CONF_AUTH_TYPE, default=auth_type): _auth_type_selector(),
+            })
         return self.async_show_form(
             step_id=step_id,
             data_schema=schema,
             errors=errors,
-            description_placeholders={"username": data.get(CONF_USERNAME)},
+            description_placeholders={"username": data[CONF_USERNAME]},
         )
 
 
