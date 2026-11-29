@@ -40,6 +40,7 @@ from .const import (
 
 from .device import account_device_info, meter_device_info
 from .meter_time import METER_TIMEZONE
+from .object_details import FIELDS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -83,6 +84,11 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> N
             update_before_add=True,
             config_subentry_id=subentry.subentry_id,
         )
+        if not is_ignitis:
+            async_add_entities(
+                [ESOObjectDetailsSensor(entry, subentry)],
+                config_subentry_id=subentry.subentry_id,
+            )
         if not (
             subentry.data.get(CONF_RETURNED)
             or (is_ignitis and subentry.data.get(CONF_EXPORT_BALANCE))
@@ -217,6 +223,43 @@ class ESOMonthlyEnergySensor(ESOTotalEnergySensor):
         ]
         self._attr_native_value = round(sum(readings), 6) if readings else None
         self._attr_extra_state_attributes["month"] = start.strftime("%Y-%m")
+
+
+class ESOObjectDetailsSensor(RestoreSensor):
+    """Show ESO's read-only connection and meter information."""
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_name = "Meter details"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, entry, subentry: ConfigSubentry) -> None:
+        self._entry = entry
+        self._object_id = subentry.data[CONF_ID]
+        self._attr_device_info = meter_device_info(entry, subentry)
+        self._attr_unique_id = f"{entry.runtime_data.object_ids[self._object_id]}_details"
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if (state := await self.async_get_last_state()) is not None:
+            self._attr_extra_state_attributes = {
+                key: value for key, value in state.attributes.items()
+                if key in FIELDS.values()
+            }
+            self._attr_native_value = self._attr_extra_state_attributes.get("meter_type")
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, signal_import_status(self._entry.entry_id), self._update_details
+            )
+        )
+        self._update_details()
+
+    @callback
+    def _update_details(self) -> None:
+        if details := self._entry.runtime_data.object_details.get(self._object_id):
+            self._attr_extra_state_attributes = details
+            self._attr_native_value = details.get("meter_type", "Available")
+            self.async_write_ha_state()
 
 
 class ESOStoredBankSensor(RestoreSensor):

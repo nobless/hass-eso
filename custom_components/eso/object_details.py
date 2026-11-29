@@ -1,0 +1,57 @@
+"""Extract an allowlisted set of fields from the ESO object table."""
+
+import re
+from html.parser import HTMLParser
+
+FIELDS = {
+    "available_power": "import_limit_kw",
+    "power_plant_power": "generation_limit_kw",
+    "voltage": "voltage_kv",
+    "meter_type": "meter_type",
+    "type": "property_type",
+    "tariff_plan": "tariff_plan",
+    "accounting_scheme_code": "accounting_scheme",
+    "contract_type": "contract_type",
+    "payment_method": "payment_method",
+    "renewal_time": "restoration_time",
+}
+NUMERIC = {"import_limit_kw", "generation_limit_kw", "voltage_kv"}
+
+
+class ObjectDetailsParser(HTMLParser):
+    """Read the second cell of recognized rows, ignoring controls."""
+
+    def __init__(self):
+        super().__init__()
+        self.details = {}
+        self.field = None
+        self.cell = 0
+        self.fragments = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr":
+            classes = (dict(attrs).get("class") or "").split()
+            self.field = next(
+                (FIELDS[name] for name in FIELDS if f"object-row-{name}" in classes),
+                None,
+            )
+            self.cell = 0
+            self.fragments = []
+        elif tag == "td":
+            self.cell += 1
+
+    def handle_data(self, data):
+        if self.field and self.cell == 2:
+            self.fragments.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "td" and self.field and self.cell == 2:
+            value = " ".join("".join(self.fragments).split())
+            if self.field in NUMERIC:
+                number = value.replace(",", ".")
+                if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", number):
+                    self.details[self.field] = float(number)
+            elif value:
+                self.details[self.field] = value
+        elif tag == "tr":
+            self.field = None

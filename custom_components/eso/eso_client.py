@@ -17,6 +17,7 @@ from .const import HTTP_TIMEOUT, IMAP_TIMEOUT
 from .form_parser import FormParser
 from .http_errors import request_failure
 from .meter_time import METER_TIMEZONE, meter_timestamp
+from .object_details import ObjectDetailsParser
 from .objects_parser import (
     SelectObjectsParser,
     clean_object_name,
@@ -780,6 +781,20 @@ class ESOClient:
                 if consumption_type not in self.dataset[obj]:
                     self.dataset[obj][consumption_type] = {}
                 self.dataset[obj][consumption_type].update(self.parse_dataset(dataset))
+
+    def fetch_object_details(self, obj: str) -> dict:
+        """Read the signed-in object page with the current session."""
+        if not re.fullmatch(r"[0-9]+", str(obj)):
+            return {}
+        response = self.session.get(
+            f"{BASE_URL}/objects/{obj}", cookies=self.cookies,
+            allow_redirects=False, timeout=HTTP_TIMEOUT,
+        )
+        if response.status_code != 200:
+            return {}
+        parser = ObjectDetailsParser()
+        parser.feed(response.text)
+        return parser.details
 
     def fetch_stored(self, obj: str) -> dict[str, float]:
         """Return the storage-bank balance ESO reports for each month.
