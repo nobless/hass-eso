@@ -123,3 +123,30 @@ async def test_eso_options_requires_new_mail_password_on_host_change(recorder_mo
     assert entry.data["imap"] == MAILBOX
     checked_mailbox.assert_called_once()
     check.assert_called_once()
+
+
+async def test_eso_manual_code_requests_and_resends_without_password_form(
+    recorder_mock, hass, monkeypatch
+):
+    begin = Mock(return_value=False)
+    verify = Mock()
+    monkeypatch.setattr(config_flow.ESOClient, "begin_manual_login", begin)
+    monkeypatch.setattr(config_flow.ESOClient, "submit_manual_code", verify)
+    monkeypatch.setattr(config_flow.ESOClient, "discover_authenticated_objects", Mock(return_value=[METER]))
+    account = await hass.config_entries.flow.async_init("eso", context={"source": SOURCE_USER})
+    flow_id = account["flow_id"]
+    await hass.config_entries.flow.async_configure(
+        flow_id, {"provider": "eso", "username": ACCOUNT, "password": PASSWORD}
+    )
+    form = await hass.config_entries.flow.async_configure(flow_id, {"next_step_id": "manual_login"})
+    assert form["step_id"] == "manual_otp"
+    begin.assert_called_once()
+    blank = await hass.config_entries.flow.async_configure(flow_id, {})
+    assert blank["errors"] == {"code": "invalid_otp"}
+    begin.assert_called_once()
+    form = await hass.config_entries.flow.async_configure(flow_id, {"resend": True, "code": "111111"})
+    assert form["step_id"] == "manual_otp" and begin.call_count == 2
+    verify.assert_not_called()
+    result = await hass.config_entries.flow.async_configure(flow_id, {"code": "123456"})
+    assert result["step_id"] == "objects"
+    verify.assert_called_once_with("123456")

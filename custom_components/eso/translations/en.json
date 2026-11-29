@@ -95,16 +95,17 @@
       },
       "manual_login": {
         "title": "Request an ESO email code",
-        "description": "Continue to sign in to ESO as {username} and request a code. Enter a password only if it has changed.",
+        "description": "Submit to retry requesting a code for {username}. If ESO rejected your sign-in, enter your current ESO account password here.",
         "data": {
-          "password": "ESO password (optional)"
+          "password": "ESO account password"
         }
       },
       "manual_otp": {
-        "title": "Enter the ESO email code",
-        "description": "Enter the six-digit code ESO emailed to you. Leave this field blank and submit to return to the code request step.",
+        "title": "Enter the ESO one-time code",
+        "description": "Enter the six-digit code (OTP) from your ESO email. If it has not arrived, check spam or junk, then select Resend code and submit to request a fresh one.",
         "data": {
-          "code": "Email code"
+          "code": "One-time code (OTP)",
+          "resend": "Resend code"
         }
       },
       "ignitis_reauth": {
@@ -128,7 +129,7 @@
       "twofa_failed": "Could not verify an ESO code automatically. Check that the login email arrived in the configured folder and that the sender matches.",
       "no_objects_selected": "Select at least one object.",
       "unknown": "Unexpected error. Check the logs for details.",
-      "invalid_otp": "Enter the latest six-digit code from ESO. Leave this field blank and submit to request a new code."
+      "invalid_otp": "Enter the latest six-digit code from ESO, or select Resend code and submit."
     },
     "abort": {
       "already_configured": "This account is already configured.",
@@ -196,16 +197,17 @@
       },
       "manual_login": {
         "title": "Request an ESO email code",
-        "description": "Continue to sign in to ESO as {username} and request a code. Enter a password only if it has changed.",
+        "description": "Submit to retry requesting a code for {username}. If ESO rejected your sign-in, enter your current ESO account password here.",
         "data": {
-          "password": "ESO password (optional)"
+          "password": "ESO account password"
         }
       },
       "manual_otp": {
-        "title": "Enter the ESO email code",
-        "description": "Enter the six-digit code ESO emailed to you. Leave this field blank and submit to return to the code request step.",
+        "title": "Enter the ESO one-time code",
+        "description": "Enter the six-digit code (OTP) from your ESO email. If it has not arrived, check spam or junk, then select Resend code and submit to request a fresh one.",
         "data": {
-          "code": "Email code"
+          "code": "One-time code (OTP)",
+          "resend": "Resend code"
         }
       }
     },
@@ -220,7 +222,7 @@
       "imap_required": "Mailbox username and password are required for two-factor authentication.",
       "twofa_failed": "Could not verify an ESO code automatically. Check that the login email arrived in the configured folder and that the sender matches.",
       "unknown": "Unexpected error. Check the logs for details.",
-      "invalid_otp": "Enter the latest six-digit code from ESO. Leave this field blank and submit to request a new code."
+      "invalid_otp": "Enter the latest six-digit code from ESO, or select Resend code and submit."
     }
   },
   "config_subentries": {

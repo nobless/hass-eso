@@ -308,36 +308,31 @@ class _ManualTwoFactorFlow:
     async def async_step_manual_login(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        errors: dict[str, str] = {}
-        if user_input is not None:
-            username, password = self._manual_credentials()
-            if self._manual_client is not None and self._manual_client.username == username:
-                password = self._manual_client.password
-            client = ESOClient(
-                username,
-                user_input.get(CONF_PASSWORD) or password,
-                session_file=self.hass.config.path(session_filename(username, manual_2fa=True)),
-                manual_2fa=True,
-            )
-            try:
-                authenticated = await self.hass.async_add_executor_job(
-                    client.begin_manual_login
-                )
-            except ESOError as error:
-                errors["base"] = _login_error(error)
-            else:
-                self._manual_client = client
-                if authenticated:
-                    return await self._async_manual_login_complete(client)
-                return await self.async_step_manual_otp()
-
-        return self._show_manual_login(errors)
+        username, password = self._manual_credentials()
+        if self._manual_client is not None and self._manual_client.username == username:
+            password = self._manual_client.password
+        client = ESOClient(
+            username,
+            (user_input or {}).get(CONF_PASSWORD) or password,
+            session_file=self.hass.config.path(session_filename(username, manual_2fa=True)),
+            manual_2fa=True,
+        )
+        try:
+            authenticated = await self.hass.async_add_executor_job(client.begin_manual_login)
+        except ESOError as error:
+            return self._show_manual_login({"base": _login_error(error)})
+        self._manual_client = client
+        if authenticated:
+            return await self._async_manual_login_complete(client)
+        return await self.async_step_manual_otp()
 
     def _show_manual_login(self, errors: dict[str, str]) -> ConfigFlowResult:
         username, _ = self._manual_credentials()
         return self.async_show_form(
             step_id="manual_login",
-            data_schema=vol.Schema({vol.Optional(CONF_PASSWORD): str}),
+            data_schema=vol.Schema(
+                {vol.Required(CONF_PASSWORD): str} if errors.get("base") == "invalid_auth" else {}
+            ),
             errors=errors,
             description_placeholders={"username": username},
         )
@@ -348,8 +343,11 @@ class _ManualTwoFactorFlow:
         errors: dict[str, str] = {}
         if user_input is not None:
             code = user_input.get(CONF_OTP_CODE, "").strip()
-            if not code:
+            if user_input.get("resend"):
                 return await self.async_step_manual_login()
+            if not code:
+                errors[CONF_OTP_CODE] = "invalid_otp"
+                return self._show_manual_otp(errors)
             if self._manual_client is None:
                 return self._show_manual_login({"base": "eso_code_expired"})
             if not re.fullmatch(r"[0-9]{6}", code):
@@ -369,9 +367,15 @@ class _ManualTwoFactorFlow:
                     errors["base"] = _login_error(error)
                 else:
                     return await self._async_manual_login_complete(self._manual_client)
+        return self._show_manual_otp(errors)
+
+    def _show_manual_otp(self, errors: dict[str, str]) -> ConfigFlowResult:
         return self.async_show_form(
             step_id="manual_otp",
-            data_schema=vol.Schema({vol.Optional(CONF_OTP_CODE): str}),
+            data_schema=vol.Schema({
+                vol.Optional(CONF_OTP_CODE): str,
+                vol.Optional("resend", default=False): bool,
+            }),
             errors=errors,
         )
 
