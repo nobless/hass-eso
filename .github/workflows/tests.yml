@@ -1,0 +1,32 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  home-assistant:
+    name: Home Assistant ${{ matrix.core }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        core: ['2026.11.3', '2026.12.0b2']
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Install test dependencies
+        env:
+          HA_VERSION: ${{ matrix.core }}
+        run: python -m pip install "homeassistant==$HA_VERSION" "pytest-homeassistant==$HA_VERSION" requests
+      - name: Run offline provider tests
+        run: python -m unittest discover -s tests -v
+      - name: Run Home Assistant integration tests
+        run: python -m pytest -q
