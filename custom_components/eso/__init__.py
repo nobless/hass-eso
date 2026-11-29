@@ -20,6 +20,7 @@ from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
     statistics_during_period,
 )
+from homeassistant.components.recorder.tasks import SynchronizeTask
 from homeassistant.config_entries import ConfigEntry, SOURCE_IMPORT
 from homeassistant.const import (
     CONF_ID,
@@ -251,6 +252,14 @@ def _parse_stored_day(raw_day: str | None) -> date | None:
     return None
 
 
+async def _async_sync_recorder(hass: HomeAssistant) -> None:
+    # The ordinary barrier can return when a write is already in flight and
+    # the queue is empty. An explicit queue marker waits behind that write.
+    done = asyncio.get_running_loop().create_future()
+    get_instance(hass).queue_task(SynchronizeTask(done))
+    await done
+
+
 def _entry_objects(entry: ESOConfigEntry) -> list[dict]:
     """Return the configured objects with IDs reserved for this loaded entry."""
     object_ids = entry.runtime_data.object_ids
@@ -429,7 +438,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             if not unloaded and not hass.is_stopping:
                 # External statistics are queued asynchronously. A new import
                 # must read the previous import's committed sums as its anchor.
-                await get_instance(hass).async_block_till_done()
+                await _async_sync_recorder(hass)
                 await async_load_pending_days()
                 if date_from is None and retry == 0:
                     await async_track_ignitis_day(now)
@@ -463,7 +472,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         # historical cumulative totals need to include.
         windows = _recovery_windows({day for day in pending_days if day < yesterday})
         if windows:
-            await get_instance(hass).async_block_till_done()
+            await _async_sync_recorder(hass)
         for window in windows:
             if unloaded or hass.is_stopping:
                 break
@@ -473,7 +482,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                     now, 0, day_start(start), day_start(end), recovery_days=set(window)
                 )
                 if result.recovered_days:
-                    await get_instance(hass).async_block_till_done()
+                    await _async_sync_recorder(hass)
                     pending_days.difference_update(result.recovered_days)
                     await async_save_pending_days()
                     _LOGGER.info(
@@ -692,7 +701,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 retry_cancel()
                 retry_cancel = None
             if target_day in pending_days:
-                await get_instance(hass).async_block_till_done()
+                await _async_sync_recorder(hass)
                 pending_days.discard(target_day)
                 await async_save_pending_days()
         elif not auth_failed and not rate_limited and retry < max_retries:
