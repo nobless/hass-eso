@@ -21,6 +21,28 @@ python -m unittest discover -s tests -p test_provider_clients.py -v
 python -m unittest discover -s tests -p test_capture_privacy.py -v
 ```
 
+## Home Assistant integration tests
+
+GitHub Actions runs the offline suite and the Home Assistant suite on Core
+2026.11.3 and 2026.12.0b2. The integration tests use real config flows and a
+temporary SQLite Recorder with synthetic provider responses. They cover
+Ignitis setup and reauthentication, password defaults and IMAP validation,
+recovery across reloads and throttling, repeated backfills, missing prices,
+and the 23- and 25-hour meter days when clocks change.
+
+Use Python 3.14.2 or newer for these Home Assistant versions. In a separate
+test environment, install matching Core and pytest plugin versions.
+
+```bash
+python3.14 -m venv .venv-ha
+source .venv-ha/bin/activate
+python -m pip install 'homeassistant==2026.11.3' 'pytest-homeassistant==2026.11.3' requests
+python -m pytest -q
+```
+
+To test the beta, use a separate environment and replace both version pins with
+`2026.12.0b2`. The offline tests above still need only Python and requests.
+
 ## Fixtures and coverage
 
 **The committed fixtures are fully synthetic and anonymous.** The examples
