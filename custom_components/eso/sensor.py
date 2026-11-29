@@ -87,6 +87,11 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> N
             config_subentry_id=meter.subentry_id,
         )
     is_ignitis = entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER) == PROVIDER_IGNITIS
+    for meter in meters:
+        schedule = [ESONextRunSensor(entry, meter, "next_energy_import", "Next energy import")]
+        if not is_ignitis:
+            schedule.append(ESONextRunSensor(entry, meter, "next_eso_report", "Next ESO report"))
+        async_add_entities(schedule, config_subentry_id=meter.subentry_id)
     for subentry in entry.subentries.values():
         if subentry.subentry_type != SUBENTRY_TYPE_OBJECT:
             continue
