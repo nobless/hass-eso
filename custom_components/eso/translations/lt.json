@@ -398,6 +398,9 @@
       "latest_hourly_energy_returned": {
         "name": "Paskutinės valandos į tinklą atiduota energija"
       },
+      "total_energy_returned": {
+        "name": "Visa į tinklą atiduota energija"
+      },
       "total_energy_used": {
         "name": "Visa suvartota energija"
       },

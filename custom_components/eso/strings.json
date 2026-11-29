@@ -398,6 +398,9 @@
       "latest_hourly_energy_returned": {
         "name": "Latest hourly energy returned"
       },
+      "total_energy_returned": {
+        "name": "Total energy returned"
+      },
       "total_energy_used": {
         "name": "Total energy used"
       },

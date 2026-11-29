@@ -105,9 +105,12 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> N
             ],
             config_subentry_id=subentry.subentry_id,
         )
-        if subentry.data.get(CONF_CONSUMED):
+        total_metrics = (CONF_CONSUMED, CONF_RETURNED) if is_ignitis else (CONF_CONSUMED,)
+        for metric in total_metrics:
+            if not subentry.data.get(metric):
+                continue
             async_add_entities(
-                [ESOTotalEnergySensor(entry, subentry)],
+                [ESOTotalEnergySensor(entry, subentry, metric)],
                 config_subentry_id=subentry.subentry_id,
             )
         async_add_entities(
@@ -210,20 +213,20 @@ class ESOLatestEnergySensor(RestoreSensor):
 
 
 class ESOTotalEnergySensor(SensorEntity):
-    """Show cumulative consumption from imported Recorder statistics."""
+    """Show cumulative energy from imported Recorder statistics."""
 
     _attr_should_poll = False
     _attr_has_entity_name = True
-    _attr_translation_key = "total_energy_used"
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
 
-    def __init__(self, entry, subentry: ConfigSubentry) -> None:
+    def __init__(self, entry, subentry: ConfigSubentry, metric: str) -> None:
         self._entry = entry
         self._attr_device_info = meter_device_info(entry, subentry)
         storage_id = entry.runtime_data.object_ids[subentry.data[CONF_ID]]
-        self._attr_unique_id = f"{storage_id}_total_consumed"
-        self._statistic_id = f"{DOMAIN}:energy_{CONF_CONSUMED}_{storage_id}"
+        self._attr_translation_key = "total_energy_used" if metric == CONF_CONSUMED else "total_energy_returned"
+        self._attr_unique_id = f"{storage_id}_total_{metric}"
+        self._statistic_id = f"{DOMAIN}:energy_{metric}_{storage_id}"
         self._attr_extra_state_attributes = {"statistic_id": self._statistic_id}
 
     async def async_added_to_hass(self) -> None:
@@ -260,7 +263,7 @@ class ESOMonthlyEnergySensor(ESOTotalEnergySensor):
     """Sum imported grid readings for the current Lithuanian calendar month."""
 
     def __init__(self, entry, subentry: ConfigSubentry, metric: str) -> None:
-        super().__init__(entry, subentry)
+        super().__init__(entry, subentry, metric)
         storage_id = entry.runtime_data.object_ids[subentry.data[CONF_ID]]
         self._attr_unique_id = f"{storage_id}_monthly_{metric}"
         self._attr_translation_key = f"energy_{metric}_this_month"
