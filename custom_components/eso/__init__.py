@@ -103,7 +103,7 @@ from .readings import finite_reading
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = ["sensor"]
+PLATFORMS = ["sensor", "button"]
 SERVICE_BACKFILL_COST = "backfill_cost"
 IMPORT_LOCKS_KEY = f"{DOMAIN}.import_locks"
 STATISTIC_OBJECT_ID = "statistic_object_id"
