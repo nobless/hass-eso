@@ -40,6 +40,7 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    account_title,
     ATTR_CONFIG_ENTRY_ID,
     ATTR_DATE_FROM,
     ATTR_DATE_TO,
@@ -317,6 +318,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
     """Set up ESO from a config entry."""
     provider = entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER)
+
+    username = entry.data[CONF_USERNAME]
+    if entry.title == username:
+        hass.config_entries.async_update_entry(entry, title=account_title(provider, username))
 
     if provider == PROVIDER_IGNITIS:
         client: ESOClient | IgnitisClient = IgnitisClient(

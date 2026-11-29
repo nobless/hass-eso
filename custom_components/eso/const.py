@@ -103,3 +103,9 @@ def signal_import_status(entry_id: str) -> str:
 
 
 INITIAL_IMPORTS_KEY = f"{DOMAIN}.initial_imports"
+
+
+def account_title(provider: str, username: str) -> str:
+    """Identify the provider alongside the account name."""
+    name = "Ignitis" if provider == PROVIDER_IGNITIS else "ESO"
+    return f"{username} ({name})"

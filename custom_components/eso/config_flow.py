@@ -23,6 +23,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import selector
 
 from .const import (
+    account_title,
     AUTH_TYPES,
     CONF_AUTH_TYPE,
     CONF_CONSUMED,
@@ -602,7 +603,7 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
                     _unique_id(self._provider, self._username)
                 )
                 return self.async_create_entry(
-                    title=self._username, data=data, subentries=subentries
+                    title=account_title(self._provider, self._username), data=data, subentries=subentries
                 )
 
         schema = vol.Schema(
@@ -662,7 +663,8 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
             subentries.append(_object_subentry(entry))
 
         return self.async_create_entry(
-            title=username, data=data, subentries=subentries
+            title=account_title(data.get(CONF_PROVIDER, DEFAULT_PROVIDER), username),
+            data=data, subentries=subentries
         )
 
     # ---- reauth (e.g. missing mailbox after a YAML import) -----------------
