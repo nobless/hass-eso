@@ -102,10 +102,9 @@
       },
       "manual_otp": {
         "title": "Enter the ESO one-time code",
-        "description": "Enter the six-digit code (OTP) from your ESO email. If it has not arrived, check spam or junk, then select Resend code and submit to request a fresh one.",
+        "description": "Enter the six-digit code from ESO. To return to the menu and resend, clear the field and select Submit.",
         "data": {
-          "code": "One-time code (OTP)",
-          "resend": "Resend code"
+          "code": "One-time code (OTP)"
         }
       },
       "ignitis_reauth": {
@@ -115,6 +114,10 @@
           "auth_type": "Login method",
           "password": "New Ignitis password (optional)"
         }
+      },
+      "manual_code_menu": {
+        "title": "ESO one-time code",
+        "description": "Enter the code from your ESO email or request a fresh code if it hasn’t arrived."
       }
     },
     "error": {
@@ -129,7 +132,7 @@
       "twofa_failed": "Could not verify an ESO code automatically. Check that the login email arrived in the configured folder and that the sender matches.",
       "no_objects_selected": "Select at least one object.",
       "unknown": "Unexpected error. Check the logs for details.",
-      "invalid_otp": "Enter the latest six-digit code from ESO, or select Resend code and submit."
+      "invalid_otp": "Enter the latest six-digit code from ESO."
     },
     "abort": {
       "already_configured": "This account is already configured.",
@@ -204,11 +207,14 @@
       },
       "manual_otp": {
         "title": "Enter the ESO one-time code",
-        "description": "Enter the six-digit code (OTP) from your ESO email. If it has not arrived, check spam or junk, then select Resend code and submit to request a fresh one.",
+        "description": "Enter the six-digit code from ESO. To return to the menu and resend, clear the field and select Submit.",
         "data": {
-          "code": "One-time code (OTP)",
-          "resend": "Resend code"
+          "code": "One-time code (OTP)"
         }
+      },
+      "manual_code_menu": {
+        "title": "ESO one-time code",
+        "description": "Enter the code from your ESO email or request a fresh code if it hasn’t arrived."
       }
     },
     "error": {
@@ -222,7 +228,7 @@
       "imap_required": "Mailbox username and password are required for two-factor authentication.",
       "twofa_failed": "Could not verify an ESO code automatically. Check that the login email arrived in the configured folder and that the sender matches.",
       "unknown": "Unexpected error. Check the logs for details.",
-      "invalid_otp": "Enter the latest six-digit code from ESO, or select Resend code and submit."
+      "invalid_otp": "Enter the latest six-digit code from ESO."
     }
   },
   "config_subentries": {

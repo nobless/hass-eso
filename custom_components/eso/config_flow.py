@@ -326,7 +326,7 @@ class _ManualTwoFactorFlow:
             return await self._async_manual_login_complete(client)
         # Keep the accepted password with the pending challenge, in flow memory.
         self._manual_client = client
-        return await self.async_step_manual_otp()
+        return await self.async_step_manual_code_menu()
 
     def _show_manual_login(self, errors: dict[str, str]) -> ConfigFlowResult:
         username, _ = self._manual_credentials()
@@ -339,17 +339,23 @@ class _ManualTwoFactorFlow:
             description_placeholders={"username": username},
         )
 
+    async def async_step_manual_code_menu(self, user_input=None) -> ConfigFlowResult:
+        return self.async_show_menu(
+            step_id="manual_code_menu",
+            menu_options={"manual_otp": "Enter code", "manual_resend": "Resend code"},
+        )
+
+    async def async_step_manual_resend(self, user_input=None) -> ConfigFlowResult:
+        return await self.async_step_manual_login()
+
     async def async_step_manual_otp(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
             code = user_input.get(CONF_OTP_CODE, "").strip()
-            if user_input.get("resend"):
-                return await self.async_step_manual_login()
             if not code:
-                errors[CONF_OTP_CODE] = "invalid_otp"
-                return self._show_manual_otp(errors)
+                return await self.async_step_manual_code_menu()
             if self._manual_client is None:
                 return self._show_manual_login({"base": "eso_code_expired"})
             if not re.fullmatch(r"[0-9]{6}", code):
@@ -376,10 +382,7 @@ class _ManualTwoFactorFlow:
     def _show_manual_otp(self, errors: dict[str, str]) -> ConfigFlowResult:
         return self.async_show_form(
             step_id="manual_otp",
-            data_schema=vol.Schema({
-                vol.Optional(CONF_OTP_CODE): str,
-                vol.Optional("resend", default=False): bool,
-            }),
+            data_schema=vol.Schema({vol.Optional(CONF_OTP_CODE): str}),
             errors=errors,
         )
 
