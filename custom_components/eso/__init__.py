@@ -104,6 +104,7 @@ from .readings import finite_reading
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = ["sensor"]
+SERVICE_BACKFILL_COST = "backfill_cost"
 IMPORT_LOCKS_KEY = f"{DOMAIN}.import_locks"
 STATISTIC_OBJECT_ID = "statistic_object_id"
 
@@ -352,6 +353,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
     import_lock = import_locks.setdefault(entry.entry_id, asyncio.Lock())
     unloaded = False
     retry_cancel = None
+    retry_not_before = None
     pending_store = _pending_days_store(hass, entry) if provider == PROVIDER_IGNITIS else None
     pending_days: set[date] = set()
     last_attempted_day: date | None = None
@@ -474,6 +476,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         # Login mutates the HTTP session and clears the dataset. Keep scheduled,
         # retry and manual jobs from sharing either object at the same time.
         async with import_lock:
+            if retry_not_before is not None and dt_util.utcnow() < retry_not_before:
+                _LOGGER.info("[%s %s] Import deferred until %s after throttling", provider, entry.entry_id, retry_not_before)
+                return False
             if not unloaded and not hass.is_stopping:
                 # External statistics are queued asynchronously. A new import
                 # must read the previous import's committed sums as its anchor.
@@ -568,7 +573,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         *,
         recovery_days: set[date] | None = None,
     ) -> ImportResult:
-        nonlocal retry_cancel
+        nonlocal retry_cancel, retry_not_before
         if unloaded or hass.is_stopping:
             return ImportResult(False, can_recover=False)
         objects = _entry_objects(entry)
@@ -580,6 +585,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         failed = False
         auth_failed = False
         rate_limited = False
+        provider_delay = None
         can_recover = True
         if recovery_days is None:
             try:
@@ -596,6 +602,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             except ESORateLimitError as err:
                 _LOGGER.warning("[%s] Login rate limited: %s", account, err)
                 rate_limited = True
+                provider_delay = err.retry_after
             except ESOError as err:
                 _LOGGER.warning("[%s] Login failed: %s", account, err)
                 failed = True
@@ -606,9 +613,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         # The daily import and recovery share the authenticated session under
         # the same entry lock. Failed login must never leave a token in use.
         for obj in objects if can_recover else []:
+            recorded = {}
+            if recovery_days:
+                recorded = await _async_read_energy(hass, obj, min(recovery_days), max(recovery_days))
+                missing_days = set(_missing_days(recorded, min(recovery_days), max(recovery_days), obj))
+                targets = recovery_days & missing_days
+                if not targets:
+                    _LOGGER.debug("[%s] Object %s: recovery window already complete", account, obj[CONF_ID])
+                    continue
+
             _LOGGER.debug("[%s] Fetching object %s", account, obj[CONF_ID])
             try:
-                if date_from is not None:
+                if recovery_days:
+                    fetched = {key: {} for key in ENERGY_TYPE_MAP.values()}
+                    for window in _recovery_windows(targets):
+                        await hass.async_add_executor_job(
+                            client.fetch_dataset_range, obj[CONF_ID],
+                            day_start(window[0]), day_start(window[-1]),
+                        )
+                        for key, series in fetched.items():
+                            series.update((client.get_dataset(obj[CONF_ID]) or {}).get(key, {}))
+                elif date_from is not None:
                     await hass.async_add_executor_job(
                         client.fetch_dataset_range,
                         obj[CONF_ID],
@@ -628,6 +653,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             except ESORateLimitError as err:
                 _LOGGER.warning("[%s] Data requests rate limited: %s", account, err)
                 rate_limited = True
+                provider_delay = err.retry_after
                 break
             except ESOError as err:
                 _LOGGER.warning("[%s] Object %s: fetch failed (%s)", account, obj[CONF_ID], err)
@@ -641,7 +667,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 continue
             if unloaded or hass.is_stopping:
                 return ImportResult(False, can_recover=False)
-            dataset = client.get_dataset(obj[CONF_ID])
+            dataset = fetched if recovery_days else client.get_dataset(obj[CONF_ID])
             if (
                 provider == PROVIDER_IGNITIS
                 and date_from is None
@@ -667,7 +693,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             elif date_from is not None:
                 # Providers may legitimately publish only part of today.
                 last_closed = min((date_to or now.astimezone(METER_TIMEZONE)).date(), target_day)
-                gaps = _missing_days(dataset, date_from.date(), last_closed, obj)
+                coverage = dataset
+                if recovery_days:
+                    coverage = {
+                        key: {**recorded.get(key, {}), **dataset.get(key, {})}
+                        for key in ENERGY_TYPE_MAP.values()
+                    }
+                gaps = _missing_days(coverage, date_from.date(), last_closed, obj)
                 if recovery_days is not None:
                     recovered.difference_update(gaps)
                     complete_for_object = recovery_days.difference(gaps)
@@ -677,7 +709,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                         key: {
                             ts: value
                             for ts, value in dataset.get(key, {}).items()
-                            if datetime.fromtimestamp(ts, METER_TIMEZONE).date() in complete_for_object
+                            if ts not in recorded.get(key, {})
+                            and datetime.fromtimestamp(ts, METER_TIMEZONE).date() in complete_for_object
                         }
                         for key in ENERGY_TYPE_MAP.values()
                     }
@@ -690,7 +723,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             if date_from is not None and not any(dataset.get(key) for key in ENERGY_TYPE_MAP.values()):
                 failed = True
                 _LOGGER.warning("[%s] Object %s: no hourly data to backfill", account, obj[CONF_ID])
-                recovered.clear()
                 continue
             repair_following = date_from is not None or retry > 0
             await async_insert_statistics(hass, obj, dataset, repair_following=repair_following)
@@ -734,6 +766,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 len(dataset.get(ENERGY_TYPE_MAP[CONF_CONSUMED], {})),
                 len(dataset.get(ENERGY_TYPE_MAP[CONF_RETURNED], {})),
             )
+        if rate_limited and provider_delay is not None:
+            now_utc = dt_util.utcnow()
+            seconds = min(max(retry_delay, provider_delay), (datetime.max.replace(tzinfo=now_utc.tzinfo) - now_utc).total_seconds() - 1)
+            retry_not_before = now_utc + timedelta(seconds=seconds)
+            entry.runtime_data.import_status["retry_not_before"] = retry_not_before.isoformat()
+            _LOGGER.warning("[%s] Provider cooldown until %s", account, retry_not_before.isoformat())
+        elif retry_not_before is not None and dt_util.utcnow() >= retry_not_before:
+            retry_not_before = None
+            entry.runtime_data.import_status["retry_not_before"] = None
         if auth_failed or rate_limited:
             if retry_cancel:
                 retry_cancel()
@@ -779,8 +820,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 await _async_sync_recorder(hass)
                 pending_days.discard(target_day)
                 await async_save_pending_days()
-        elif not auth_failed and not rate_limited and retry < max_retries:
-            retry_at = dt_util.now() + timedelta(seconds=retry_delay)
+        elif not auth_failed and (not rate_limited or provider_delay is not None) and retry < max_retries:
+            delay = seconds if rate_limited else retry_delay
+            retry_at = dt_util.utcnow() + timedelta(seconds=delay)
             _LOGGER.warning(
                 "[%s] Retrying %s at %s (retry %d/%d)",
                 account, target_day, retry_at.isoformat(), retry + 1, max_retries,
@@ -794,7 +836,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             # A manual refresh may supersede an existing retry timer.
             if retry_cancel:
                 retry_cancel()
-            retry_cancel = async_call_later(hass, retry_delay, _retry)
+            retry_cancel = async_call_later(hass, delay, _retry)
         elif pending_store is not None:
             _LOGGER.warning("[%s] Retained %s in the recovery queue", account, target_day)
         elif not auth_failed and not rate_limited:
@@ -903,6 +945,61 @@ def _async_register_services(hass: HomeAssistant) -> None:
     )
 
 
+    async def async_handle_backfill_cost(call: ServiceCall) -> None:
+        first, last = call.data[ATTR_DATE_FROM], call.data[ATTR_DATE_TO]
+        if first > last:
+            raise ServiceValidationError("date_from must not be after date_to")
+        entries = hass.config_entries.async_loaded_entries(DOMAIN)
+        requested = set(call.data.get(ATTR_CONFIG_ENTRY_ID, ()))
+        if requested - {entry.entry_id for entry in entries}:
+            raise ServiceValidationError("One or more requested energy accounts are not loaded")
+        missing = 0
+        found = False
+        locks = hass.data.setdefault(IMPORT_LOCKS_KEY, {})
+        for entry in entries:
+            if requested and entry.entry_id not in requested:
+                continue
+            async with locks.setdefault(entry.entry_id, asyncio.Lock()):
+                if entry not in hass.config_entries.async_loaded_entries(DOMAIN):
+                    continue
+                await _async_sync_recorder(hass)
+                for obj in _entry_objects(entry):
+                    if not obj.get(CONF_PRICE_ENTITY) or not obj.get(CONF_CONSUMED):
+                        continue
+                    found = True
+                    energy = await _async_read_energy(hass, obj, first, last)
+                    key = ENERGY_TYPE_MAP[CONF_CONSUMED]
+                    stat_id = _statistic_id(obj, CONF_COST)
+                    rows = await get_instance(hass).async_add_executor_job(
+                        statistics_during_period, hass, day_start(first),
+                        day_start(last + timedelta(days=1)), {stat_id}, "hour", None, {"state"},
+                    )
+                    existing = {
+                        row["start"] for row in rows.get(stat_id, ())
+                        if finite_reading(row.get("state")) is not None
+                    }
+                    gaps = {ts: kwh for ts, kwh in energy.get(key, {}).items() if ts not in existing}
+                    missing += await async_insert_cost_statistics(
+                        hass, obj, {key: gaps}, repair_following=True
+                    )
+                await _async_sync_recorder(hass)
+        if not found:
+            raise ServiceValidationError("No loaded meters track hourly prices")
+        if missing:
+            _LOGGER.warning("Cost backfill %s through %s: %d meter-hour(s) still lack prices", first, last, missing)
+        else:
+            _LOGGER.info("Cost backfill complete for %s through %s", first, last)
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_BACKFILL_COST, async_handle_backfill_cost,
+        schema=vol.Schema({
+            vol.Optional(ATTR_CONFIG_ENTRY_ID): vol.All(cv.ensure_list, [cv.string]),
+            vol.Required(ATTR_DATE_FROM): cv.date,
+            vol.Required(ATTR_DATE_TO): cv.date,
+        }),
+    )
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
     """Unload a config entry (scheduling is torn down via async_on_unload)."""
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
@@ -912,8 +1009,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool
         for other in hass.config_entries.async_loaded_entries(DOMAIN)
         if other.entry_id != entry.entry_id
     ]
-    if not remaining and hass.services.has_service(DOMAIN, SERVICE_IMPORT_NOW):
-        hass.services.async_remove(DOMAIN, SERVICE_IMPORT_NOW)
+    if not remaining:
+        for service in (SERVICE_IMPORT_NOW, SERVICE_BACKFILL_COST):
+            if hass.services.has_service(DOMAIN, service):
+                hass.services.async_remove(DOMAIN, service)
     return True
 
 
@@ -939,6 +1038,28 @@ async def async_reload_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> None
 
 def _statistic_id(obj: dict, metric: str) -> str:
     return f"{DOMAIN}:energy_{metric}_{obj[STATISTIC_OBJECT_ID]}"
+
+
+async def _async_read_energy(hass, obj, first, last) -> dict:
+    ids = {
+        _statistic_id(obj, metric): key
+        for metric, key in ENERGY_TYPE_MAP.items()
+        if obj.get(metric)
+    }
+    if not ids:
+        return {}
+    rows = await get_instance(hass).async_add_executor_job(
+        statistics_during_period, hass, day_start(first), day_start(last + timedelta(days=1)),
+        set(ids), "hour", None, {"state"},
+    )
+    return {
+        key: {
+            row["start"]: amount
+            for row in rows.get(stat_id, ())
+            if (amount := finite_reading(row.get("state"))) is not None
+        }
+        for stat_id, key in ids.items()
+    }
 
 
 async def async_insert_statistics(

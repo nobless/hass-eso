@@ -317,6 +317,21 @@
           "description": "Optional last day of the backfill range (defaults to today). Requires date from. Ignitis publishes complete days only, so the range is clamped to yesterday."
         }
       }
+    },
+    "backfill_cost": {
+      "name": "Backfill cost from Recorder",
+      "description": "Fill missing cost statistics using recorded energy and historical prices.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Account"
+        },
+        "date_from": {
+          "name": "First day"
+        },
+        "date_to": {
+          "name": "Last day"
+        }
+      }
     }
   },
   "issues": {

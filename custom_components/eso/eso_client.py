@@ -51,6 +51,24 @@ class ESORateLimitError(ESOConnectionError):
     """The energy provider is temporarily limiting requests."""
 
 
+    def __init__(self, message: str, retry_after: str | None = None) -> None:
+        super().__init__(message)
+        self.retry_after: float | None = None
+        if retry_after:
+            try:
+                if retry_after.isascii() and retry_after.isdecimal():
+                    seconds = float(retry_after)
+                else:
+                    when = parsedate_to_datetime(retry_after)
+                    if when.tzinfo is None:
+                        when = when.replace(tzinfo=UTC)
+                    seconds = (when - datetime.now(UTC)).total_seconds()
+                if seconds < float("inf"):
+                    self.retry_after = max(0, seconds)
+            except (ValueError, TypeError, OverflowError):
+                pass
+
+
 class ESOLoginPageError(ESOConnectionError):
     """ESO returned a page the client could not identify."""
 
@@ -89,7 +107,7 @@ def _check_login_response(
     if url.scheme != "https" or url.netloc != urlsplit(BASE_URL).netloc:
         raise ESOLoginPageError("ESO sign-in redirected away from the expected HTTPS site")
     if response.status_code == 429:
-        raise ESORateLimitError("ESO is limiting sign-in attempts (HTTP 429)")
+        raise ESORateLimitError("ESO is limiting sign-in attempts (HTTP 429)", response.headers.get("Retry-After"))
     if response.status_code not in handled_statuses:
         response.raise_for_status()
 
@@ -695,7 +713,7 @@ class ESOClient:
                     raise ESOManualCodeRequired("ESO session expired while fetching data")
                 raise ESOConnectionError("ESO session expired while fetching data")
             if response.status_code == 429:
-                raise ESORateLimitError("ESO is limiting data requests (HTTP 429)")
+                raise ESORateLimitError("ESO is limiting data requests (HTTP 429)", response.headers.get("Retry-After"))
             response.raise_for_status()
             result = response.json()
         except requests.exceptions.RequestException as err:

@@ -56,7 +56,7 @@ def _guard_redirect(response: requests.Response, **kwargs) -> None:
 
 def _raise_for_status(response: requests.Response) -> None:
     if response.status_code == 429:
-        raise ESORateLimitError("Ignitis is limiting requests (HTTP 429)")
+        raise ESORateLimitError("Ignitis is limiting requests (HTTP 429)", response.headers.get("Retry-After"))
     response.raise_for_status()
 
 

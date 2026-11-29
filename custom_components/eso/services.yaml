@@ -16,3 +16,18 @@ import_now:
       example: "2026-07-16"
       selector:
         date:
+
+backfill_cost:
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: eso
+    date_from:
+      required: true
+      selector:
+        date:
+    date_to:
+      required: true
+      selector:
+        date:

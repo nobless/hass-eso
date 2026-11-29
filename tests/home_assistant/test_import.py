@@ -262,3 +262,84 @@ async def test_startup_checks_import_window_and_recorder(
             state.state == "success" and state.attributes.get("last_successful_import")
             for state in hass.states.async_all("sensor")
         )
+
+
+async def test_cost_backfill_uses_recorder_without_provider_login(recorder_mock, hass, monkeypatch):
+    entry = mock_ignitis_entry(hass)
+    subentry = next(iter(entry.subentries.values()))
+    hass.config_entries.async_update_subentry(
+        entry, subentry, data={**subentry.data, "price_entity": "sensor.fixture_price"}
+    )
+    login = Mock(side_effect=AssertionError("Cost backfill must not contact the provider"))
+    monkeypatch.setattr(eso.IgnitisClient, "login", login)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    obj, = eso._entry_objects(entry)
+    day = datetime.now(METER_TIMEZONE).date() - timedelta(days=3)
+    first = day_start(day).timestamp()
+    second = first + 3600
+    await eso.async_insert_statistics(hass, obj, {"P+": {first: 1.0, second: 2.0}})
+
+    async def prices(*args):
+        return {first: 0.25, second: 0.50}
+
+    monkeypatch.setattr(eso, "_async_generate_price_dict", prices)
+    for _ in range(2):
+        await hass.services.async_call(
+            "eso", "backfill_cost", {"date_from": day.isoformat(), "date_to": day.isoformat()},
+            blocking=True,
+        )
+    stat = eso._statistic_id(obj, "cost")
+    rows = await recorder_mock.async_add_executor_job(
+        statistics_during_period, hass, eso.utc_hour(first), None, {stat}, "hour", None, {"sum"},
+    )
+    assert [row["sum"] for row in rows[stat]] == [0.25, 1.25]
+    login.assert_not_called()
+
+
+async def test_recovery_skips_days_that_recorder_already_has(recorder_mock, hass, monkeypatch):
+    today = datetime.now(METER_TIMEZONE).date()
+    yesterday = today - timedelta(days=1)
+    first = today - timedelta(days=4)
+    second = first + timedelta(days=1)
+    entry = mock_ignitis_entry(hass)
+    login = Mock()
+    calls = []
+
+    def daily(self, obj, now):
+        self.dataset[obj] = dataset_on(yesterday)
+
+    def history(self, obj, start, end):
+        calls.append((start.date(), end.date()))
+        self.dataset[obj] = dataset_on(second)
+
+    monkeypatch.setattr(eso.IgnitisClient, "login", login)
+    monkeypatch.setattr(eso.IgnitisClient, "fetch_dataset", daily)
+    monkeypatch.setattr(eso.IgnitisClient, "fetch_dataset_range", history)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    obj, = eso._entry_objects(entry)
+    await eso.async_insert_statistics(hass, obj, dataset_on(first))
+    store = eso._pending_days_store(hass, entry)
+    await store.async_save({
+        "pending_days": [first.isoformat(), second.isoformat()],
+        "last_attempted_day": (yesterday - timedelta(days=1)).isoformat(),
+    })
+    assert await entry.runtime_data.async_import(day_start(today), recover_pending=True)
+    assert calls == [(second, second)]
+    assert (await store.async_load())["pending_days"] == []
+
+
+async def test_retry_after_defers_import_and_controls_retry_timer(
+    recorder_mock, hass, monkeypatch
+):
+    entry = mock_ignitis_entry(hass)
+    login = Mock(side_effect=ESORateLimitError("Fixture throttle", "1800"))
+    timer = Mock(return_value=Mock())
+    monkeypatch.setattr(eso.IgnitisClient, "login", login)
+    monkeypatch.setattr(eso, "async_call_later", timer)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    now = datetime.now(METER_TIMEZONE)
+    assert not await entry.runtime_data.async_import(now)
+    assert timer.call_args.args[1] == 1800
+    assert entry.runtime_data.import_status["retry_not_before"]
+    assert not await entry.runtime_data.async_import(now)
+    login.assert_called_once()

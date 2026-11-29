@@ -360,9 +360,11 @@ class IgnitisClientTests(TestCase):
     def test_rate_limiting_propagates_from_login_and_usage(self):
         client = ignitis.IgnitisClient(USERNAME, PASSWORD)
         throttled = html_response("https://energy-smart-api.ignitis.lt/", "", status=429)
+        throttled.headers["Retry-After"] = "900"
         self.session.post.return_value = throttled
-        with self.assertRaises(eso.ESORateLimitError):
+        with self.assertRaises(eso.ESORateLimitError) as raised:
             client.login()
+        self.assertEqual(raised.exception.retry_after, 900)
         self.session.get.return_value = throttled
         with self.assertRaises(eso.ESORateLimitError):
             client.fetch_dataset(OBJECT_ID, REFERENCE_DATE)

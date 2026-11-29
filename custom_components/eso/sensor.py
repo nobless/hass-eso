@@ -153,7 +153,7 @@ class ESOImportStatusSensor(RestoreSensor):
             self._attr_native_value = last.state
             self._attr_extra_state_attributes = {
                 key: last.attributes[key]
-                for key in ("last_successful_import", "pending_dates", "last_failure")
+                for key in ("last_successful_import", "pending_dates", "last_failure", "retry_not_before")
                 if key in last.attributes
             }
         self.async_on_remove(
@@ -167,7 +167,7 @@ class ESOImportStatusSensor(RestoreSensor):
     def _update_status(self) -> None:
         status = self._entry.runtime_data.import_status
         self._attr_native_value = status.get("outcome", self._attr_native_value)
-        for key in ("last_successful_import", "pending_dates", "last_failure"):
+        for key in ("last_successful_import", "pending_dates", "last_failure", "retry_not_before"):
             if key in status:
                 self._attr_extra_state_attributes[key] = status[key]
         self.async_write_ha_state()

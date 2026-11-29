@@ -135,3 +135,11 @@ sends a new code only when you submit it.
    correct. Check request metadata and unknown keys as well as known JSON data.
 5. Run the full suite above. Review the staged diff for personal data, raw
    provider payloads, exact meter data, credentials and session identifiers.
+
+### Backfill costs independently
+
+After historical prices become available, run the Home Assistant action
+`eso.backfill_cost` with `date_from` and `date_to`. Optionally select a
+configuration entry. The action uses the meter's recorded hourly consumption and
+configured price entity to fill missing cost hours. It does not contact the
+energy provider. The log reports any hours that still lack a price.
