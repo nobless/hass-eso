@@ -139,6 +139,19 @@ class ESOLatestEnergySensor(RestoreSensor):
         if (state := await self.async_get_last_state()) is not None:
             if (timestamp := state.attributes.get("hour_start")) is not None:
                 self._attr_extra_state_attributes["hour_start"] = timestamp
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, signal_import_status(self._entry.entry_id), self._update
+            )
+        )
+        self._update()
+        self.async_on_remove(async_at_started(self.hass, self._read_at_start))
+
+    @callback
+    def _read_at_start(self, _hass: HomeAssistant) -> None:
+        self.async_schedule_update_ha_state(force_refresh=True)
+
+    async def async_update(self) -> None:
         statistic_id = self._attr_extra_state_attributes["statistic_id"]
         history = await _read_meter_statistics(
             self.hass, get_last_statistics, 1, statistic_id, False, {"state"}
@@ -147,12 +160,6 @@ class ESOLatestEnergySensor(RestoreSensor):
             row = rows[0]
             if row["state"] is not None:
                 self._apply_reading(row["start"], row["state"])
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass, signal_import_status(self._entry.entry_id), self._update
-            )
-        )
-        self._update()
 
     @callback
     def _update(self) -> None:
