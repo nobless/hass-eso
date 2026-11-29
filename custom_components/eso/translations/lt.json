@@ -217,6 +217,7 @@
       },
       "schedule": {
         "title": "Importavimo tvarkaraštis",
+        "description": "Dabartinis tvarkaraštis Lietuvos laiku – {run_time}.",
         "data": {
           "use_default_run_time": "Naudoti numatytąjį teikėjo laiką",
           "import_run_time": "Suplanuotas paleidimo laikas",

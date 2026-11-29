@@ -23,6 +23,11 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import selector
 
 from .const import (
+    DAILY_IMPORT_WINDOW_SECONDS,
+    DAILY_IMPORT_WINDOW_START_HOUR,
+    DAILY_IMPORT_WINDOW_START_MINUTE,
+    IGNITIS_IMPORT_HOUR,
+    IGNITIS_IMPORT_MINUTE,
     account_title,
     AUTH_TYPES,
     CONF_AUTH_TYPE,
@@ -825,8 +830,22 @@ class ESOOptionsFlow(_ManualTwoFactorFlow, OptionsFlow):
         schema[time_field] = selector.TimeSelector()
         if data.get("import_run_time"):
             schema[vol.Optional("use_default_run_time", default=False)] = bool
+        if configured_time := data.get("import_run_time"):
+            display_time = configured_time
+        elif data.get(CONF_PROVIDER, DEFAULT_PROVIDER) == PROVIDER_IGNITIS:
+            display_time = f"{IGNITIS_IMPORT_HOUR:02d}:{IGNITIS_IMPORT_MINUTE:02d}"
+        else:
+            start_minute = DAILY_IMPORT_WINDOW_START_HOUR * 60 + DAILY_IMPORT_WINDOW_START_MINUTE
+            end_hour, end_minute = divmod(start_minute + DAILY_IMPORT_WINDOW_SECONDS // 60, 60)
+            display_time = (
+                f"{DAILY_IMPORT_WINDOW_START_HOUR:02d}:{DAILY_IMPORT_WINDOW_START_MINUTE:02d}"
+                f"–{end_hour:02d}:{end_minute:02d}"
+            )
         return self.async_show_form(
-            step_id="schedule", data_schema=vol.Schema(schema), errors=errors
+            step_id="schedule",
+            data_schema=vol.Schema(schema),
+            errors=errors,
+            description_placeholders={"run_time": display_time},
         )
 
     async def async_step_eso_2fa(

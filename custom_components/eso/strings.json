@@ -217,6 +217,7 @@
       },
       "schedule": {
         "title": "Import schedule",
+        "description": "Current schedule in Lithuanian local time is {run_time}.",
         "data": {
           "use_default_run_time": "Use provider default time",
           "import_run_time": "Scheduled run time",
