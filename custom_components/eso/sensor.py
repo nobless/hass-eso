@@ -123,6 +123,7 @@ class ESOLatestEnergySensor(RestoreSensor):
     """Show the latest hourly reading and its Energy Dashboard statistic ID."""
 
     _attr_should_poll = False
+    _attr_has_entity_name = True
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
 
@@ -133,8 +134,7 @@ class ESOLatestEnergySensor(RestoreSensor):
         storage_id = entry.runtime_data.object_ids[object_id]
         self._key = (object_id, metric)
         self._attr_unique_id = f"{storage_id}_latest_{metric}"
-        name = subentry.data.get(CONF_NAME) or object_id
-        self._attr_name = f"{name} latest hourly energy {metric}"
+        self._attr_name = f"Latest hourly energy {metric}"
         self._attr_extra_state_attributes = {
             "statistic_id": f"{DOMAIN}:energy_{metric}_{storage_id}",
         }
