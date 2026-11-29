@@ -150,3 +150,42 @@ async def test_eso_manual_code_requests_and_resends_without_password_form(
     result = await hass.config_entries.flow.async_configure(flow_id, {"code": "123456"})
     assert result["step_id"] == "objects"
     verify.assert_called_once_with("123456")
+
+
+async def test_eso_corrected_password_stays_in_flow_until_code_passes(
+    recorder_mock, hass, monkeypatch
+):
+    entry = MockConfigEntry(
+        domain="eso",
+        unique_id=ACCOUNT,
+        data={"provider": "eso", "username": ACCOUNT, "password": PASSWORD, "manual_2fa": True},
+    )
+    entry.add_to_hass(hass)
+    passwords = []
+
+    def begin(client):
+        passwords.append(client.password)
+        if client.password == PASSWORD:
+            raise config_flow.ESOAuthError("Fixture password rejected")
+        return False
+
+    monkeypatch.setattr(config_flow.ESOClient, "begin_manual_login", begin)
+    verify = Mock(side_effect=[config_flow.ESOInvalidCode("Fixture code rejected"), None])
+    monkeypatch.setattr(config_flow.ESOClient, "submit_manual_code", verify)
+    monkeypatch.setattr(hass.config_entries, "async_schedule_reload", Mock())
+    form = await hass.config_entries.flow.async_init(
+        "eso", context={"source": SOURCE_REAUTH, "entry_id": entry.entry_id}, data=entry.data
+    )
+    flow_id = form["flow_id"]
+    assert form["errors"]["base"] == "invalid_auth"
+    corrected = "fixture-replacement"
+    form = await hass.config_entries.flow.async_configure(flow_id, {"password": corrected})
+    assert form["step_id"] == "manual_otp"
+    form = await hass.config_entries.flow.async_configure(flow_id, {"code": "111111"})
+    assert form["errors"]["code"] == "invalid_otp"
+    await hass.config_entries.flow.async_configure(flow_id, {"resend": True})
+    assert passwords == [PASSWORD, corrected, corrected]
+    assert entry.data["password"] == PASSWORD
+    result = await hass.config_entries.flow.async_configure(flow_id, {"code": "222222"})
+    assert result["reason"] == "reauth_successful"
+    assert entry.data["password"] == corrected

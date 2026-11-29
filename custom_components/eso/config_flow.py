@@ -321,9 +321,11 @@ class _ManualTwoFactorFlow:
             authenticated = await self.hass.async_add_executor_job(client.begin_manual_login)
         except ESOError as error:
             return self._show_manual_login({"base": _login_error(error)})
-        self._manual_client = client
         if authenticated:
+            self._manual_client = None
             return await self._async_manual_login_complete(client)
+        # Keep the accepted password with the pending challenge, in flow memory.
+        self._manual_client = client
         return await self.async_step_manual_otp()
 
     def _show_manual_login(self, errors: dict[str, str]) -> ConfigFlowResult:
@@ -366,7 +368,9 @@ class _ManualTwoFactorFlow:
                 except ESOError as error:
                     errors["base"] = _login_error(error)
                 else:
-                    return await self._async_manual_login_complete(self._manual_client)
+                    client = self._manual_client
+                    self._manual_client = None
+                    return await self._async_manual_login_complete(client)
         return self._show_manual_otp(errors)
 
     def _show_manual_otp(self, errors: dict[str, str]) -> ConfigFlowResult:
