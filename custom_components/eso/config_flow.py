@@ -485,7 +485,7 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
             data = dict(self._reauth_entry.data)
             data.pop(CONF_IMAP, None)
             data.update({CONF_PASSWORD: client.password, CONF_MANUAL_2FA: True})
-            return self.async_update_reload_and_abort(self._reauth_entry, data=data)
+            return self._finish_reauth(self._reauth_entry, data)
 
         try:
             self._discovered = await self.hass.async_add_executor_job(
@@ -648,6 +648,15 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
 
     # ---- reauth (e.g. missing mailbox after a YAML import) -----------------
 
+    @callback
+    def _finish_reauth(self, entry: ConfigEntry, data: dict) -> ConfigFlowResult:
+        updated = self.hass.config_entries.async_update_entry(entry, data=data)
+        # A loaded entry already reloads through its update listener. An
+        # unchanged entry still needs to resume after a renewed session.
+        if not updated or not entry.update_listeners:
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
+        return self.async_abort(reason="reauth_successful")
+
     async def async_step_reauth(
         self, entry_data: dict[str, Any]
     ) -> ConfigFlowResult:
@@ -686,8 +695,8 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
             if error := await _validate_credentials(self.hass, client):
                 errors["base"] = error
             else:
-                return self.async_update_reload_and_abort(
-                    entry, data={**data, CONF_PASSWORD: password, CONF_AUTH_TYPE: auth_type}
+                return self._finish_reauth(
+                    entry, {**data, CONF_PASSWORD: password, CONF_AUTH_TYPE: auth_type}
                 )
 
         return self.async_show_form(
@@ -720,7 +729,7 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
                 else:
                     data = {**entry.data, CONF_PASSWORD: password, CONF_IMAP: imap}
                     data.pop(CONF_MANUAL_2FA, None)
-                    return self.async_update_reload_and_abort(entry, data=data)
+                    return self._finish_reauth(entry, data)
 
         return self.async_show_form(
             step_id="reauth_confirm",
