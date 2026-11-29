@@ -219,9 +219,9 @@ def _unique_id(provider: str, username: str) -> str:
     return f"{provider}:{username.lower()}"
 
 
-def _settings_schema(defaults: dict) -> vol.Schema:
+def _settings_schema(defaults: dict, provider: str) -> vol.Schema:
     """Schema for a single object's settings (used for add & reconfigure)."""
-    return vol.Schema(
+    schema = vol.Schema(
         {
             vol.Required(CONF_NAME, default=defaults.get(CONF_NAME, "")): str,
             vol.Required(
@@ -246,11 +246,15 @@ def _settings_schema(defaults: dict) -> vol.Schema:
             ): selector.NumberSelector(
                 selector.NumberSelectorConfig(mode="box", step="any")
             ),
+        }
+    )
+    if provider == PROVIDER_IGNITIS:
+        return schema.extend({
             vol.Required(
                 CONF_EXPORT_BALANCE, default=defaults.get(CONF_EXPORT_BALANCE, False)
             ): bool,
-        }
-    )
+        })
+    return schema
 
 
 def _object_from_settings(obj_id: str, name: str, user_input: dict) -> dict:
@@ -928,7 +932,8 @@ class ESOObjectSubentryFlow(ConfigSubentryFlow):
                 title=obj[CONF_NAME], data=obj, unique_id=str(self._selected_id)
             )
 
-        schema = _settings_schema({CONF_NAME: self._selected_name})
+        provider = self._get_entry().data.get(CONF_PROVIDER, DEFAULT_PROVIDER)
+        schema = _settings_schema({CONF_NAME: self._selected_name}, provider)
         return self.async_show_form(
             step_id="settings",
             data_schema=schema,
@@ -954,6 +959,6 @@ class ESOObjectSubentryFlow(ConfigSubentryFlow):
 
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=_settings_schema(current),
+            data_schema=_settings_schema(current, entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER)),
             description_placeholders={"name": current.get(CONF_NAME, "")},
         )

@@ -256,7 +256,7 @@
             "price_entity": "Price entity (cost tracking)",
             "price_currency": "Price currency",
             "fixed_price": "Fixed price per kWh",
-            "export_balance": "Track export balance (Ignitis)"
+            "export_balance": "Track export balance"
           },
           "data_description": {
             "name": "Name shown in the energy dashboard.",
@@ -265,7 +265,7 @@
             "price_entity": "Optional sensor tracking electricity price; enables a cost statistic.",
             "price_currency": "Currency for the cost statistic (e.g. EUR).",
             "fixed_price": "Optional flat price per kWh, used for the cost statistic when no price entity is set.",
-            "export_balance": "Track the export balance reported by Ignitis (no effect for ESO)."
+            "export_balance": "Track the export balance reported by Ignitis."
           }
         },
         "reconfigure": {
@@ -278,7 +278,7 @@
             "price_entity": "Price entity (cost tracking)",
             "price_currency": "Price currency",
             "fixed_price": "Fixed price per kWh",
-            "export_balance": "Track export balance (Ignitis)"
+            "export_balance": "Track export balance"
           },
           "data_description": {
             "name": "Name shown in the energy dashboard.",
@@ -287,7 +287,7 @@
             "price_entity": "Optional sensor tracking electricity price; enables a cost statistic.",
             "price_currency": "Currency for the cost statistic (e.g. EUR).",
             "fixed_price": "Optional flat price per kWh, used for the cost statistic when no price entity is set.",
-            "export_balance": "Track the export balance reported by Ignitis (no effect for ESO)."
+            "export_balance": "Track the export balance reported by Ignitis."
           }
         }
       },
