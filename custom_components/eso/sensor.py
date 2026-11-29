@@ -15,6 +15,7 @@ from homeassistant.components.recorder.statistics import get_last_statistics
 from homeassistant.components.sensor import (
     RestoreSensor,
     SensorDeviceClass,
+    SensorEntity,
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigSubentry
@@ -65,6 +66,12 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> N
             ],
             config_subentry_id=subentry.subentry_id,
         )
+        if subentry.data.get(CONF_CONSUMED):
+            async_add_entities(
+                [ESOTotalEnergySensor(entry, subentry)],
+                update_before_add=True,
+                config_subentry_id=subentry.subentry_id,
+            )
         if not (
             subentry.data.get(CONF_RETURNED)
             or (is_ignitis and subentry.data.get(CONF_EXPORT_BALANCE))
@@ -131,6 +138,46 @@ class ESOLatestEnergySensor(RestoreSensor):
             return
         self._attr_native_value = value
         self._attr_extra_state_attributes["hour_start"] = hour_start
+
+
+class ESOTotalEnergySensor(SensorEntity):
+    """Show cumulative consumption from imported Recorder statistics."""
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_name = "Total energy used"
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+
+    def __init__(self, entry, subentry: ConfigSubentry) -> None:
+        self._entry = entry
+        self._attr_device_info = meter_device_info(entry, subentry)
+        storage_id = entry.runtime_data.object_ids[subentry.data[CONF_ID]]
+        self._attr_unique_id = f"{storage_id}_total_consumed"
+        self._statistic_id = f"{DOMAIN}:energy_{CONF_CONSUMED}_{storage_id}"
+        self._attr_extra_state_attributes = {"statistic_id": self._statistic_id}
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, signal_import_status(self._entry.entry_id), self._refresh
+            )
+        )
+
+    @callback
+    def _refresh(self) -> None:
+        self.async_schedule_update_ha_state(force_refresh=True)
+
+    async def async_update(self) -> None:
+        recorder = get_instance(self.hass)
+        # Imports enqueue Recorder writes before publishing their result.
+        await recorder.async_block_till_done()
+        history = await recorder.async_add_executor_job(
+            get_last_statistics, self.hass, 1, self._statistic_id, False, {"sum"}
+        )
+        rows = history.get(self._statistic_id)
+        self._attr_native_value = rows[0]["sum"] if rows else None
 
 
 class ESOStoredBankSensor(RestoreSensor):
