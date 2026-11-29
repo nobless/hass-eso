@@ -314,7 +314,10 @@ class ESOEnergyReportSensor(RestoreSensor):
         if (last := await self.async_get_last_sensor_data()) is not None:
             self._attr_native_value = last.native_value
         if (state := await self.async_get_last_state()) is not None:
-            self._attr_extra_state_attributes = {"report_period": state.attributes.get("report_period")}
+            self._attr_extra_state_attributes = {
+                key: state.attributes[key] for key in ("report_period", "report_details")
+                if key in state.attributes
+            }
         self.async_on_remove(async_dispatcher_connect(
             self.hass, signal_import_status(self._entry.entry_id), self._refresh_report
         ))
@@ -325,6 +328,11 @@ class ESOEnergyReportSensor(RestoreSensor):
         if report := self._entry.runtime_data.energy_reports.get(self._object_id):
             self._attr_native_value = report[self._metric]
             self._attr_extra_state_attributes = {"report_period": report["period"]}
+            if self._metric == "net":
+                self._attr_extra_state_attributes["report_details"] = {
+                    key: value for key, value in report.items()
+                    if key not in {"period", "net", "consumed", "returned"}
+                }
             self.async_write_ha_state()
 
 
