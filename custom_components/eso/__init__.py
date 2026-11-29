@@ -500,6 +500,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         target_day = now.astimezone(METER_TIMEZONE).date() - timedelta(days=1)
         check_day = target_day if date_from is None else None
         recovered = set(recovery_days or ())
+        missing_price_hours = 0
         account = f"{provider} {entry.entry_id}"
         failed = False
         auth_failed = False
@@ -619,7 +620,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             repair_following = date_from is not None or retry > 0
             await async_insert_statistics(hass, obj, dataset, repair_following=repair_following)
             if obj.get(CONF_PRICE_ENTITY):
-                await async_insert_cost_statistics(
+                missing_price_hours += await async_insert_cost_statistics(
                     hass, obj, dataset, repair_following=repair_following
                 )
             elif obj.get(CONF_FIXED_PRICE) is not None:
@@ -676,6 +677,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             "Import" if date_from is None else "Backfill",
             "completed" if complete else "failed or incomplete",
         )
+        if missing_price_hours:
+            _LOGGER.warning(
+                "[%s] Cost history incomplete: prices unavailable for %d meter-hour(s)",
+                account, missing_price_hours,
+            )
         if date_from is not None:
             return result
 
@@ -989,24 +995,26 @@ async def async_insert_cost_statistics(
     consumption_dataset: dict,
     *,
     repair_following: bool = False,
-) -> None:
+) -> int:
+    """Import priced hours and return the number without a price."""
     if obj.get(CONF_CONSUMED) is False:
-        return
+        return 0
     series = consumption_dataset.get(ENERGY_TYPE_MAP[CONF_CONSUMED])
     if not series:
-        return
+        return 0
     start_time = utc_hour(min(series))
     # Recorder excludes its end boundary. Include the final meter hour.
     end_time = utc_hour(max(series)) + timedelta(hours=1)
     prices = await _async_generate_price_dict(hass, obj, start_time, end_time)
     priced_series = {ts: kwh for ts, kwh in series.items() if ts in prices}
-    if (missing := len(series) - len(priced_series)):
-        _LOGGER.warning(
+    missing = len(series) - len(priced_series)
+    if missing:
+        _LOGGER.debug(
             "Skipped %d unpriced cost hours for %s using %s",
             missing, obj[CONF_NAME], obj[CONF_PRICE_ENTITY],
         )
     if not priced_series:
-        return
+        return missing
 
     await _async_insert_cost_series(
         hass,
@@ -1017,6 +1025,7 @@ async def async_insert_cost_statistics(
         prices.__getitem__,
         repair_following=repair_following,
     )
+    return missing
 
 
 async def async_insert_fixed_price_cost_statistics(
