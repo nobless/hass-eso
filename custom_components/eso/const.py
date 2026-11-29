@@ -96,3 +96,7 @@ ATTR_CONFIG_ENTRY_ID = "config_entry_id"
 # [date_from, date_to] range instead of the usual daily window.
 ATTR_DATE_FROM = "date_from"
 ATTR_DATE_TO = "date_to"
+
+
+def signal_import_status(entry_id: str) -> str:
+    return f"{DOMAIN}_{entry_id}_import_status"

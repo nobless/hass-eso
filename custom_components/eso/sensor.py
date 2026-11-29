@@ -16,7 +16,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigSubentry
-from homeassistant.const import CONF_ID, CONF_NAME, UnitOfEnergy
+from homeassistant.const import CONF_ID, CONF_NAME, EntityCategory, UnitOfEnergy
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
@@ -29,6 +29,7 @@ from .const import (
     PROVIDER_IGNITIS,
     SUBENTRY_TYPE_OBJECT,
     signal_stored_updated,
+    signal_import_status,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -36,6 +37,7 @@ _LOGGER = logging.getLogger(__name__)
 
 async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> None:
     """Add a stored-energy sensor for objects that track a balance."""
+    async_add_entities([ESOImportStatusSensor(entry)])
     is_ignitis = entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER) == PROVIDER_IGNITIS
     for subentry in entry.subentries.values():
         if subentry.subentry_type != SUBENTRY_TYPE_OBJECT:
@@ -129,4 +131,43 @@ class ESOStoredBankSensor(RestoreSensor):
             "month": last_month,
             "series": series,
         }
+        self.async_write_ha_state()
+
+
+class ESOImportStatusSensor(RestoreSensor):
+    """Report the account's most recent import outcome."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_should_poll = False
+
+    def __init__(self, entry) -> None:
+        self._entry = entry
+        self._attr_unique_id = f"{entry.entry_id}_import_status"
+        self._attr_name = f"{entry.title} import status"
+        self._attr_native_value = "waiting"
+        self._attr_extra_state_attributes = {}
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if (last := await self.async_get_last_state()) is not None:
+            self._attr_native_value = last.state
+            self._attr_extra_state_attributes = {
+                key: last.attributes[key]
+                for key in ("last_successful_import", "pending_dates", "last_failure")
+                if key in last.attributes
+            }
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, signal_import_status(self._entry.entry_id), self._update_status
+            )
+        )
+        self._update_status()
+
+    @callback
+    def _update_status(self) -> None:
+        status = self._entry.runtime_data.import_status
+        self._attr_native_value = status.get("outcome", self._attr_native_value)
+        for key in ("last_successful_import", "pending_dates", "last_failure"):
+            if key in status:
+                self._attr_extra_state_attributes[key] = status[key]
         self.async_write_ha_state()

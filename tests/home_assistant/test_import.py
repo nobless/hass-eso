@@ -229,3 +229,36 @@ async def test_auth_failure_or_throttle_stops_remaining_recovery_windows(
     history.assert_called_once()
     assert reauth.call_count == (1 if error is ESOAuthError else 0)
     assert (await backing_store.async_load())["pending_days"] == [day.isoformat() for day in pending]
+
+
+@pytest.mark.parametrize("scenario", ["early", "complete", "missing"])
+async def test_startup_checks_import_window_and_recorder(
+    recorder_mock, hass, monkeypatch, scenario
+):
+    today = datetime.now(METER_TIMEZONE).date()
+    yesterday = today - timedelta(days=1)
+    entry = mock_ignitis_entry(hass)
+    login = Mock()
+
+    def daily(self, obj, now):
+        self.dataset[obj] = dataset_on(yesterday)
+
+    monkeypatch.setattr(eso.IgnitisClient, "login", login)
+    monkeypatch.setattr(eso.IgnitisClient, "fetch_dataset", daily)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+
+    if scenario == "complete":
+        obj, = eso._entry_objects(entry)
+        await eso.async_insert_statistics(hass, obj, dataset_on(yesterday))
+    now = day_start(today).replace(hour=8 if scenario == "early" else 15)
+    assert await entry.runtime_data.async_import(now, recover_pending=True, startup=True)
+
+    assert login.call_count == (1 if scenario == "missing" else 0)
+    if scenario == "missing":
+        assert entry.runtime_data.import_status["outcome"] == "success"
+        assert entry.runtime_data.import_status["pending_dates"] == []
+        assert entry.runtime_data.import_status["last_successful_import"]
+        assert any(
+            state.state == "success" and state.attributes.get("last_successful_import")
+            for state in hass.states.async_all("sensor")
+        )

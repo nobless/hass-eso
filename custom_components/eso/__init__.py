@@ -86,6 +86,7 @@ from .const import (
     SERVICE_IMPORT_NOW,
     SUBENTRY_TYPE_OBJECT,
     signal_stored_updated,
+    signal_import_status,
 )
 from .eso_client import (
     ESOAuthError,
@@ -118,6 +119,7 @@ class ESORuntimeData:
     stored: dict[str, dict[str, float]] = field(default_factory=dict)
     ignitis_balances: dict[str, float] = field(default_factory=dict)
     object_ids: dict[str, str] = field(default_factory=dict)
+    import_status: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -127,6 +129,7 @@ class ImportResult:
     complete: bool
     can_recover: bool = True
     recovered_days: set[date] = field(default_factory=set)
+    failure: str | None = None
 
 
 type ESOConfigEntry = ConfigEntry[ESORuntimeData]
@@ -408,8 +411,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         pending_days.add(day)
         await async_save_pending_days()
 
-    async def async_startup_import(event) -> None:
-        now = dt_util.now().astimezone(METER_TIMEZONE)
+    def startup_is_early(now: datetime) -> bool:
+        now = now.astimezone(METER_TIMEZONE)
         if provider == PROVIDER_IGNITIS:
             due = now.replace(hour=IGNITIS_IMPORT_HOUR, minute=IGNITIS_IMPORT_MINUTE, second=0, microsecond=0)
         else:
@@ -418,8 +421,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 second=0, microsecond=0,
             ) + timedelta(seconds=DAILY_IMPORT_WINDOW_SECONDS)
         # Leave today's upcoming import to the scheduler.
-        if now < due:
-            return
+        return now < due
+
+    async def async_startup_import(event) -> None:
+        now = dt_util.now().astimezone(METER_TIMEZONE)
         try:
             await async_import_generation(now, recover_pending=True, startup=True)
         except Exception:
@@ -444,6 +449,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         )
         return await asyncio.shield(task)
 
+    def publish_import_status(result: ImportResult) -> None:
+        if unloaded:
+            return
+        status = entry.runtime_data.import_status
+        status.update(
+            outcome="success" if result.complete else "incomplete",
+            last_failure=result.failure,
+        )
+        if result.complete:
+            status["last_successful_import"] = dt_util.utcnow().isoformat()
+        if pending_store is not None:
+            status["pending_dates"] = [day.isoformat() for day in sorted(pending_days)]
+        async_dispatcher_send(hass, signal_import_status(entry.entry_id))
+
     async def async_run_locked_import(
         now: datetime,
         retry: int,
@@ -460,6 +479,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 # must read the previous import's committed sums as its anchor.
                 await _async_sync_recorder(hass)
                 await async_load_pending_days()
+                if startup and startup_is_early(now):
+                    return True
                 if startup:
                     day = now.astimezone(METER_TIMEZONE).date() - timedelta(days=1)
                     ids = {
@@ -492,8 +513,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                             await async_recover_pending_days(now)
                         except Exception:
                             _LOGGER.exception("Could not process the Ignitis recovery queue")
+                    publish_import_status(result)
                     return result.complete
                 except Exception:
+                    publish_import_status(ImportResult(False, failure="import_error"))
                     if date_from is None:
                         await async_queue_pending_day(
                             now.astimezone(METER_TIMEZONE).date() - timedelta(days=1)
@@ -565,7 +588,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             except ESOManualCodeRequired:
                 _LOGGER.info("[%s] Session expired. Enter a fresh code in Home Assistant.", account)
                 entry.async_start_reauth(hass)
-                return ImportResult(False, can_recover=False)
+                return ImportResult(False, can_recover=False, failure="reauthentication_required")
             except ESOAuthError as err:
                 _LOGGER.error("[%s] Authentication failed: %s", account, err)
                 entry.async_start_reauth(hass)
@@ -596,7 +619,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                     await hass.async_add_executor_job(client.fetch_dataset, obj[CONF_ID], now.astimezone(METER_TIMEZONE))
             except ESOManualCodeRequired:
                 entry.async_start_reauth(hass)
-                return ImportResult(False, can_recover=False)
+                return ImportResult(False, can_recover=False, failure="reauthentication_required")
             except ESOAuthError as err:
                 _LOGGER.error("[%s] Object %s: authentication failed (%s)", account, obj[CONF_ID], err)
                 entry.async_start_reauth(hass)
@@ -692,7 +715,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                     )
                 except ESOManualCodeRequired:
                     entry.async_start_reauth(hass)
-                    return ImportResult(False, can_recover=False)
+                    return ImportResult(False, can_recover=False, failure="reauthentication_required")
                 except Exception as err:  # noqa: BLE001
                     failed = True
                     _LOGGER.warning(
@@ -719,7 +742,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             recovered.clear()
         can_recover = can_recover and not (auth_failed or rate_limited)
         complete = not (failed or auth_failed or rate_limited)
-        result = ImportResult(complete, can_recover, recovered)
+        failure = None
+        if auth_failed:
+            failure = "authentication"
+        elif rate_limited:
+            failure = "rate_limited"
+        elif not can_recover:
+            failure = "login_failed"
+        elif failed:
+            failure = "incomplete_data"
+        result = ImportResult(complete, can_recover, recovered, failure)
         if unloaded or hass.is_stopping:
             return ImportResult(False, can_recover=False)
         log_result = _LOGGER.info if complete else _LOGGER.warning
