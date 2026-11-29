@@ -3,7 +3,7 @@ import logging
 import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from math import isfinite
 from pathlib import Path
 from typing import TypedDict
@@ -319,6 +319,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
     """Set up ESO from a config entry."""
     provider = entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER)
 
+    configured_time = entry.data.get("import_run_time")
+    run_time = time.fromisoformat(configured_time) if configured_time else None
     import_interval = timedelta(days=entry.data.get("import_interval_days", 1))
     report_interval = timedelta(days=entry.data.get("report_interval_days", 7))
     username = entry.data[CONF_USERNAME]
@@ -436,6 +438,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
 
     def startup_is_early(now: datetime) -> bool:
         now = now.astimezone(METER_TIMEZONE)
+        if run_time is not None:
+            due = datetime.combine(now.date(), run_time, METER_TIMEZONE)
+            return now.timestamp() < due.timestamp()
         if provider == PROVIDER_IGNITIS:
             due = now.replace(hour=IGNITIS_IMPORT_HOUR, minute=IGNITIS_IMPORT_MINUTE, second=0, microsecond=0)
         else:
@@ -965,9 +970,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         nonlocal daily_import_cancel
         if daily_import_cancel:
             daily_import_cancel()
-        next_run = _next_import_time(now, provider)
-        if recurring:
-            next_run += import_interval - timedelta(days=1)
+        if run_time is None:
+            next_run = _next_import_time(now, provider)
+            if recurring:
+                next_run += import_interval - timedelta(days=1)
+        else:
+            local_now = now.astimezone(METER_TIMEZONE)
+            day = local_now.date() + (import_interval if recurring else timedelta())
+            next_run = datetime.combine(day, run_time, METER_TIMEZONE)
+            if next_run.timestamp() <= now.timestamp():
+                next_run = datetime.combine(day + timedelta(days=1), run_time, METER_TIMEZONE)
+            # Normalize a wall time that falls in the spring DST gap.
+            next_run = datetime.fromtimestamp(next_run.timestamp(), METER_TIMEZONE)
         runtime = entry.runtime_data
         runtime.import_status["next_energy_import"] = next_run.isoformat()
         update_report_schedule()

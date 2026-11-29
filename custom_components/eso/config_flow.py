@@ -798,13 +798,16 @@ class ESOOptionsFlow(_ManualTwoFactorFlow, OptionsFlow):
 
         errors = {}
         if user_input is not None:
-            for key in user_input:
+            for key in intervals:
                 if user_input[key] != int(user_input[key]):
                     errors[key] = "invalid_interval"
             if not errors:
-                updated = {key: int(value) for key, value in user_input.items()}
+                updated = {**data, **{key: int(user_input[key]) for key in intervals}}
+                updated.pop("import_run_time", None)
+                if run_time := user_input.get("import_run_time"):
+                    updated["import_run_time"] = run_time
                 self.hass.config_entries.async_update_entry(
-                    self.config_entry, data={**data, **updated}
+                    self.config_entry, data=updated
                 )
                 return self.async_create_entry(data=dict(self.config_entry.options))
 
@@ -814,6 +817,7 @@ class ESOOptionsFlow(_ManualTwoFactorFlow, OptionsFlow):
             )
             for key, (default, maximum) in intervals.items()
         }
+        schema[vol.Optional("import_run_time", description={"suggested_value": data.get("import_run_time")})] = selector.TimeSelector()
         return self.async_show_form(
             step_id="schedule", data_schema=vol.Schema(schema), errors=errors
         )
