@@ -256,3 +256,10 @@ See [Provider testing](docs/testing.md) to run offline tests, capture a sanitize
 
  - [ ]  Test with multiple objects
 
+
+
+## Credits
+
+- [algirdasc](https://github.com/algirdasc) created and maintains the original [hass-eso integration](https://github.com/algirdasc/hass-eso).
+- The [upstream contributors](https://github.com/algirdasc/hass-eso/graphs/contributors) built and improved the integration this fork builds on. Their contributions are preserved in the Git history.
+- [nobless](https://github.com/nobless) maintains this fork. See the [changelog](CHANGELOG.md) for the fork's additions and fixes.
