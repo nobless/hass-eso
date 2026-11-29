@@ -23,6 +23,7 @@ from homeassistant.config_entries import ConfigSubentry
 from homeassistant.const import CONF_ID, CONF_NAME, EntityCategory, UnitOfEnergy
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.start import async_at_started
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -72,7 +73,6 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> N
         if subentry.data.get(CONF_CONSUMED):
             async_add_entities(
                 [ESOTotalEnergySensor(entry, subentry)],
-                update_before_add=True,
                 config_subentry_id=subentry.subentry_id,
             )
         async_add_entities(
@@ -81,7 +81,6 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> N
                 for metric in (CONF_CONSUMED, CONF_RETURNED)
                 if subentry.data.get(metric)
             ],
-            update_before_add=True,
             config_subentry_id=subentry.subentry_id,
         )
         if not is_ignitis:
@@ -181,6 +180,14 @@ class ESOTotalEnergySensor(SensorEntity):
                 self.hass, signal_import_status(self._entry.entry_id), self._refresh
             )
         )
+
+        # Recorder may still be starting while config entries are forwarded.
+        # Schedule the first read outside platform setup to avoid a startup wait cycle.
+        self.async_on_remove(async_at_started(self.hass, self._refresh_at_start))
+
+    @callback
+    def _refresh_at_start(self, _hass: HomeAssistant) -> None:
+        self._refresh()
 
     @callback
     def _refresh(self) -> None:
