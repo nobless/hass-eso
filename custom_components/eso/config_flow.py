@@ -822,14 +822,17 @@ class ESOOptionsFlow(_ManualTwoFactorFlow, OptionsFlow):
             )
             for key, (default, maximum) in intervals.items()
         }
-        time_field = (
-            vol.Optional("import_run_time", default=data["import_run_time"])
-            if data.get("import_run_time")
-            else vol.Optional("import_run_time")
+        is_ignitis = data.get(CONF_PROVIDER, DEFAULT_PROVIDER) == PROVIDER_IGNITIS
+        hour, minute = (
+            (IGNITIS_IMPORT_HOUR, IGNITIS_IMPORT_MINUTE)
+            if is_ignitis
+            else (DAILY_IMPORT_WINDOW_START_HOUR, DAILY_IMPORT_WINDOW_START_MINUTE)
         )
-        schema[time_field] = selector.TimeSelector()
-        if data.get("import_run_time"):
-            schema[vol.Optional("use_default_run_time", default=False)] = bool
+        default_time = f"{hour:02d}:{minute:02d}:00"
+        schema[vol.Optional("import_run_time", default=data.get("import_run_time") or default_time)] = (
+            selector.TimeSelector()
+        )
+        schema[vol.Optional("use_default_run_time", default=not data.get("import_run_time"))] = bool
         if configured_time := data.get("import_run_time"):
             display_time = configured_time
         elif data.get(CONF_PROVIDER, DEFAULT_PROVIDER) == PROVIDER_IGNITIS:

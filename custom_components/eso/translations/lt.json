@@ -225,7 +225,7 @@
           "report_interval_days": "ESO ataskaitos atnaujinimo intervalas (dienomis)"
         },
         "data_description": {
-          "import_run_time": "Lietuvos vietos laikas. Palikite tuščią, jei norite naudoti numatytąjį teikėjo laiką. Suėjus intervalui, ESO ataskaita atnaujinama per šį importavimą.",
+          "import_run_time": "Lietuvos vietos laikas. Norėdami nustatyti konkretų laiką, išjunkite numatytojo teikėjo laiko parinktį. Naudojant numatytąjį ESO laiką, laukelyje rodoma importavimo intervalo pradžia.",
           "import_interval_days": "Taikoma suplanuotam energijos duomenų importavimui ir ESO savitarnos mėnesio suvestinėms.",
           "report_interval_days": "Praėjus šiam intervalui, metinė ataskaita ir skaitiklio informacija atnaujinama per pirmą suplanuotą importavimą."
         }

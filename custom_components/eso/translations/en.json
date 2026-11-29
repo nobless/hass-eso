@@ -225,7 +225,7 @@
           "report_interval_days": "ESO report interval (days)"
         },
         "data_description": {
-          "import_run_time": "Lithuanian local time. Leave empty to use the provider default. The ESO report refreshes during this run when due.",
+          "import_run_time": "Lithuanian local time. Turn off Use provider default time to set a fixed time. With the ESO default enabled, the picker shows the start of the import window.",
           "import_interval_days": "Applies to scheduled energy imports and ESO portal monthly totals.",
           "report_interval_days": "Refresh the annual report and meter details on the first scheduled energy import after this interval."
         }
