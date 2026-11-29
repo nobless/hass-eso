@@ -34,7 +34,7 @@ from .const import (
     signal_import_status,
 )
 
-from .device import account_device_info
+from .device import account_device_info, meter_device_info
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,7 +76,7 @@ class ESOLatestEnergySensor(RestoreSensor):
 
     def __init__(self, entry, subentry: ConfigSubentry, metric: str) -> None:
         self._entry = entry
-        self._attr_device_info = account_device_info(entry)
+        self._attr_device_info = meter_device_info(entry, subentry)
         object_id = subentry.data[CONF_ID]
         storage_id = entry.runtime_data.object_ids[object_id]
         self._key = (object_id, metric)
@@ -125,7 +125,7 @@ class ESOStoredBankSensor(RestoreSensor):
 
     def __init__(self, entry, subentry: ConfigSubentry, is_ignitis: bool) -> None:
         self._entry = entry
-        self._attr_device_info = account_device_info(entry)
+        self._attr_device_info = meter_device_info(entry, subentry)
         self._is_ignitis = is_ignitis
         self._obj_id: str = subentry.data[CONF_ID]
         self._obj_name: str = subentry.data.get(CONF_NAME, self._obj_id)
