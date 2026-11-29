@@ -228,6 +228,7 @@
       }
     },
     "error": {
+      "invalid_interval": "Enter a whole number of days.",
       "cannot_connect": "Failed to connect to your energy provider. Please try again.",
       "provider_rate_limited": "Your energy provider is limiting requests. Wait before trying again.",
       "eso_unexpected_page": "ESO returned an unexpected page during sign-in. Try again later or check whether ESO self-service is available.",

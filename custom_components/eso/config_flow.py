@@ -779,7 +779,11 @@ class ESOOptionsFlow(_ManualTwoFactorFlow, OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         menu = {"schedule": "Import schedule", "account_login": "Account sign-in"}
-        return self.async_show_menu(step_id="init", menu_options=menu)
+        return self.async_show_menu(
+            step_id="init",
+            menu_options=menu,
+            description_placeholders={"username": self.config_entry.data[CONF_USERNAME]},
+        )
 
     async def async_step_account_login(self, user_input=None) -> ConfigFlowResult:
         if self.config_entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER) == PROVIDER_ESO:
@@ -788,18 +792,31 @@ class ESOOptionsFlow(_ManualTwoFactorFlow, OptionsFlow):
 
     async def async_step_schedule(self, user_input=None) -> ConfigFlowResult:
         data = self.config_entry.data
-        if user_input is not None:
-            self.hass.config_entries.async_update_entry(self.config_entry, data={**data, **user_input})
-            return self.async_create_entry(data=dict(self.config_entry.options))
-        schema = {
-            vol.Required("import_interval_days", default=data.get("import_interval_days", 1)):
-                vol.All(vol.Coerce(int), vol.Range(min=1, max=7)),
-        }
+        intervals = {"import_interval_days": (1, 7)}
         if data.get(CONF_PROVIDER, DEFAULT_PROVIDER) == PROVIDER_ESO:
-            schema[vol.Required("report_interval_days", default=data.get("report_interval_days", 7))] = (
-                vol.All(vol.Coerce(int), vol.Range(min=1, max=30))
+            intervals["report_interval_days"] = (7, 30)
+
+        errors = {}
+        if user_input is not None:
+            for key in user_input:
+                if user_input[key] != int(user_input[key]):
+                    errors[key] = "invalid_interval"
+            if not errors:
+                updated = {key: int(value) for key, value in user_input.items()}
+                self.hass.config_entries.async_update_entry(
+                    self.config_entry, data={**data, **updated}
+                )
+                return self.async_create_entry(data=dict(self.config_entry.options))
+
+        schema = {
+            vol.Required(key, default=data.get(key, default)): selector.NumberSelector(
+                selector.NumberSelectorConfig(min=1, max=maximum, step=1, mode="box")
             )
-        return self.async_show_form(step_id="schedule", data_schema=vol.Schema(schema))
+            for key, (default, maximum) in intervals.items()
+        }
+        return self.async_show_form(
+            step_id="schedule", data_schema=vol.Schema(schema), errors=errors
+        )
 
     async def async_step_eso_2fa(
         self, user_input: dict[str, Any] | None = None
