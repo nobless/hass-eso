@@ -9,9 +9,10 @@ March 31. Ignitis reports the current balance without a monthly series.
 """
 
 import logging
+from datetime import datetime
 
 from homeassistant.components.recorder import get_instance
-from homeassistant.components.recorder.statistics import get_last_statistics
+from homeassistant.components.recorder.statistics import get_last_statistics, statistics_during_period
 from homeassistant.components.sensor import (
     RestoreSensor,
     SensorDeviceClass,
@@ -38,6 +39,7 @@ from .const import (
 )
 
 from .device import account_device_info, meter_device_info
+from .meter_time import METER_TIMEZONE
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -72,6 +74,15 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> N
                 update_before_add=True,
                 config_subentry_id=subentry.subentry_id,
             )
+        async_add_entities(
+            [
+                ESOMonthlyEnergySensor(entry, subentry, metric)
+                for metric in (CONF_CONSUMED, CONF_RETURNED)
+                if subentry.data.get(metric)
+            ],
+            update_before_add=True,
+            config_subentry_id=subentry.subentry_id,
+        )
         if not (
             subentry.data.get(CONF_RETURNED)
             or (is_ignitis and subentry.data.get(CONF_EXPORT_BALANCE))
@@ -178,6 +189,34 @@ class ESOTotalEnergySensor(SensorEntity):
         )
         rows = history.get(self._statistic_id)
         self._attr_native_value = rows[0]["sum"] if rows else None
+
+
+class ESOMonthlyEnergySensor(ESOTotalEnergySensor):
+    """Sum imported grid readings for the current Lithuanian calendar month."""
+
+    def __init__(self, entry, subentry: ConfigSubentry, metric: str) -> None:
+        super().__init__(entry, subentry)
+        storage_id = entry.runtime_data.object_ids[subentry.data[CONF_ID]]
+        self._attr_unique_id = f"{storage_id}_monthly_{metric}"
+        self._attr_name = f"Energy {metric} this month"
+        self._statistic_id = f"{DOMAIN}:energy_{metric}_{storage_id}"
+        self._attr_extra_state_attributes = {"statistic_id": self._statistic_id}
+
+    async def async_update(self) -> None:
+        now = datetime.now(METER_TIMEZONE)
+        start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        recorder = get_instance(self.hass)
+        await recorder.async_block_till_done()
+        history = await recorder.async_add_executor_job(
+            statistics_during_period, self.hass, start, now,
+            {self._statistic_id}, "hour", None, {"state"},
+        )
+        readings = [
+            row["state"] for row in history.get(self._statistic_id, ())
+            if row.get("state") is not None
+        ]
+        self._attr_native_value = round(sum(readings), 6) if readings else None
+        self._attr_extra_state_attributes["month"] = start.strftime("%Y-%m")
 
 
 class ESOStoredBankSensor(RestoreSensor):
