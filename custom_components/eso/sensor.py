@@ -22,7 +22,9 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_CONSUMED,
     CONF_EXPORT_BALANCE,
+    DOMAIN,
     CONF_PROVIDER,
     CONF_RETURNED,
     DEFAULT_PROVIDER,
@@ -32,9 +34,9 @@ from .const import (
     signal_import_status,
 )
 
-_LOGGER = logging.getLogger(__name__)
-
 from .device import account_device_info
+
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> None:
@@ -46,6 +48,14 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> N
             continue
         if subentry.data[CONF_ID] not in entry.runtime_data.object_ids:
             continue  # A newly added subentry gets its ID on reload.
+        async_add_entities(
+            [
+                ESOLatestEnergySensor(entry, subentry, metric)
+                for metric in (CONF_CONSUMED, CONF_RETURNED)
+                if subentry.data.get(metric)
+            ],
+            config_subentry_id=subentry.subentry_id,
+        )
         if not (
             subentry.data.get(CONF_RETURNED)
             or (is_ignitis and subentry.data.get(CONF_EXPORT_BALANCE))
@@ -55,6 +65,53 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> N
             [ESOStoredBankSensor(entry, subentry, is_ignitis)],
             config_subentry_id=subentry.subentry_id,
         )
+
+
+class ESOLatestEnergySensor(RestoreSensor):
+    """Show the latest hourly reading and its Energy Dashboard statistic ID."""
+
+    _attr_should_poll = False
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+
+    def __init__(self, entry, subentry: ConfigSubentry, metric: str) -> None:
+        self._entry = entry
+        self._attr_device_info = account_device_info(entry)
+        object_id = subentry.data[CONF_ID]
+        storage_id = entry.runtime_data.object_ids[object_id]
+        self._key = (object_id, metric)
+        self._attr_unique_id = f"{storage_id}_latest_{metric}"
+        name = subentry.data.get(CONF_NAME) or object_id
+        self._attr_name = f"{name} latest hourly energy {metric}"
+        self._attr_extra_state_attributes = {
+            "statistic_id": f"{DOMAIN}:energy_{metric}_{storage_id}",
+        }
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if (last := await self.async_get_last_sensor_data()) is not None:
+            self._attr_native_value = last.native_value
+        if (state := await self.async_get_last_state()) is not None:
+            if (timestamp := state.attributes.get("hour_start")) is not None:
+                self._attr_extra_state_attributes["hour_start"] = timestamp
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, signal_import_status(self._entry.entry_id), self._update
+            )
+        )
+        self._update()
+
+    @callback
+    def _update(self) -> None:
+        if (reading := self._entry.runtime_data.latest_energy.get(self._key)) is None:
+            return
+        timestamp, value = reading
+        hour_start = dt_util.utc_from_timestamp(timestamp).isoformat()
+        if hour_start < self._attr_extra_state_attributes.get("hour_start", ""):
+            return
+        self._attr_native_value = value
+        self._attr_extra_state_attributes["hour_start"] = hour_start
+        self.async_write_ha_state()
 
 
 class ESOStoredBankSensor(RestoreSensor):

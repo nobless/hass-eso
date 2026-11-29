@@ -121,6 +121,7 @@ class ESORuntimeData:
     stored: dict[str, dict[str, float]] = field(default_factory=dict)
     ignitis_balances: dict[str, float] = field(default_factory=dict)
     object_ids: dict[str, str] = field(default_factory=dict)
+    latest_energy: dict[tuple[str, str], tuple[int, float]] = field(default_factory=dict)
     import_status: dict = field(default_factory=dict)
 
 
@@ -727,6 +728,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 continue
             repair_following = date_from is not None or retry > 0
             await async_insert_statistics(hass, obj, dataset, repair_following=repair_following)
+            for metric, key in ENERGY_TYPE_MAP.items():
+                readings = dataset.get(key)
+                if obj.get(metric) and readings:
+                    timestamp = max(readings)
+                    cache_key = (obj[CONF_ID], metric)
+                    previous = entry.runtime_data.latest_energy.get(cache_key)
+                    if previous is None or timestamp >= previous[0]:
+                        entry.runtime_data.latest_energy[cache_key] = (
+                            timestamp, readings[timestamp]
+                        )
             if obj.get(CONF_PRICE_ENTITY):
                 missing_price_hours += await async_insert_cost_statistics(
                     hass, obj, dataset, repair_following=repair_following

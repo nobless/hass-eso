@@ -250,8 +250,10 @@ async def test_startup_checks_import_window_and_recorder(
     if scenario == "complete":
         obj, = eso._entry_objects(entry)
         await eso.async_insert_statistics(hass, obj, dataset_on(yesterday))
+    await hass.async_block_till_done()
     now = day_start(today).replace(hour=8 if scenario == "early" else 15)
     assert await entry.runtime_data.async_import(now, recover_pending=True, startup=True)
+    await hass.async_block_till_done()
 
     assert login.call_count == (1 if scenario == "missing" else 0)
     if scenario == "missing":
