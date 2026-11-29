@@ -97,6 +97,9 @@ async def test_eso_options_requires_new_mail_password_on_host_change(recorder_mo
     monkeypatch.setattr(config_flow.ESOClient, "check_mailbox", failed_mailbox)
 
     menu = await hass.config_entries.options.async_init(entry.entry_id)
+    menu = await hass.config_entries.options.async_configure(
+        menu["flow_id"], {"next_step_id": "account_login"}
+    )
     initial = await hass.config_entries.options.async_configure(
         menu["flow_id"], {"next_step_id": "update_imap"}
     )

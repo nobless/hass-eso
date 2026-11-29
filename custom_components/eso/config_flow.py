@@ -778,9 +778,28 @@ class ESOOptionsFlow(_ManualTwoFactorFlow, OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        menu = {"schedule": "Import schedule", "account_login": "Account sign-in"}
+        return self.async_show_menu(step_id="init", menu_options=menu)
+
+    async def async_step_account_login(self, user_input=None) -> ConfigFlowResult:
         if self.config_entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER) == PROVIDER_ESO:
             return await self.async_step_eso_2fa()
-        return await self._async_update_credentials("init", user_input)
+        return await self._async_update_credentials("account_login", user_input)
+
+    async def async_step_schedule(self, user_input=None) -> ConfigFlowResult:
+        data = self.config_entry.data
+        if user_input is not None:
+            self.hass.config_entries.async_update_entry(self.config_entry, data={**data, **user_input})
+            return self.async_create_entry(data=dict(self.config_entry.options))
+        schema = {
+            vol.Required("import_interval_days", default=data.get("import_interval_days", 1)):
+                vol.All(vol.Coerce(int), vol.Range(min=1, max=7)),
+        }
+        if data.get(CONF_PROVIDER, DEFAULT_PROVIDER) == PROVIDER_ESO:
+            schema[vol.Required("report_interval_days", default=data.get("report_interval_days", 7))] = (
+                vol.All(vol.Coerce(int), vol.Range(min=1, max=30))
+            )
+        return self.async_show_form(step_id="schedule", data_schema=vol.Schema(schema))
 
     async def async_step_eso_2fa(
         self, user_input: dict[str, Any] | None = None

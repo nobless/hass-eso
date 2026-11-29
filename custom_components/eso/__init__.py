@@ -319,6 +319,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
     """Set up ESO from a config entry."""
     provider = entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER)
 
+    import_interval = timedelta(days=entry.data.get("import_interval_days", 1))
+    report_interval = timedelta(days=entry.data.get("report_interval_days", 7))
     username = entry.data[CONF_USERNAME]
     if entry.title == username:
         hass.config_entries.async_update_entry(entry, title=account_title(provider, username))
@@ -542,6 +544,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                             await async_recover_pending_days(now)
                         except Exception:
                             _LOGGER.exception("Could not process the Ignitis recovery queue")
+                    update_report_schedule()
                     publish_import_status(result)
                     return result.complete
                 except Exception:
@@ -633,7 +636,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 return False
             updated = await async_fetch_eso_details(object_id)
             if not unloaded:
-                async_dispatcher_send(hass, signal_import_status(entry.entry_id))
+                update_report_schedule()
             return updated
 
     async def _async_import_generation(
@@ -833,7 +836,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                         summary["period"] = now.astimezone(METER_TIMEZONE).strftime("%Y-%m")
                         entry.runtime_data.monthly_summaries[object_id] = summary
                 refreshed = entry.runtime_data.eso_details_refreshed.get(object_id)
-                if refreshed is None or dt_util.utcnow() - refreshed >= timedelta(days=7):
+                if refreshed is None or dt_util.utcnow() - refreshed >= report_interval:
                     await async_fetch_eso_details(object_id)
             # Storage bank is an ESO portal feature; IgnitisClient has no fetch_stored
             if obj.get(CONF_RETURNED) and hasattr(client, "fetch_stored"):
@@ -941,11 +944,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
 
     daily_import_cancel = None
 
-    def schedule_daily_import(now: datetime) -> None:
+    def update_report_schedule() -> None:
+        runtime = entry.runtime_data
+        next_run = dt_util.parse_datetime(runtime.import_status["next_energy_import"])
+        assert next_run is not None
+        if provider == PROVIDER_ESO:
+            report_runs = []
+            for object_id in runtime.object_ids:
+                due = runtime.eso_details_refreshed.get(object_id)
+                scheduled = next_run
+                if due is not None:
+                    while scheduled < due + report_interval:
+                        scheduled += import_interval
+                report_runs.append(scheduled)
+            if report_runs:
+                runtime.import_status["next_eso_report"] = min(report_runs).isoformat()
+        async_dispatcher_send(hass, signal_import_status(entry.entry_id))
+
+    def schedule_daily_import(now: datetime, *, recurring: bool = False) -> None:
         nonlocal daily_import_cancel
         if daily_import_cancel:
             daily_import_cancel()
         next_run = _next_import_time(now, provider)
+        if recurring:
+            next_run += import_interval - timedelta(days=1)
+        runtime = entry.runtime_data
+        runtime.import_status["next_energy_import"] = next_run.isoformat()
+        update_report_schedule()
         daily_import_cancel = async_track_point_in_time(
             hass,
             async_run_scheduled_import,
@@ -962,7 +987,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             # A Recorder or provider error must not leave the account with no
             # next run. Use the current time in case a long job crossed a day.
             if not unloaded and not hass.is_stopping:
-                schedule_daily_import(dt_util.now())
+                schedule_daily_import(dt_util.now(), recurring=True)
 
     def cancel_daily_import() -> None:
         nonlocal unloaded
