@@ -68,3 +68,33 @@ class ObjectDetailsParser(HTMLParser):
                 self.details[self.field] = value
         elif tag == "tr":
             self.field = None
+
+
+def parse_assigned_plants(html: str) -> list[dict]:
+    """Extract capacity and assignment date from each plant card."""
+    from datetime import date
+    from html import unescape
+
+    plants = []
+    cards = re.split(r'<span\b[^>]*class=["\']object-body__bottom-blocks["\']', html)
+    for card in cards[1:]:
+        values = {}
+        for label, value in re.findall(
+            r'class=["\']value-title["\'][^>]*>([^<]*)</span>\s*'
+            r'<span\b[^>]*class=["\']bottom-block__value["\'][^>]*>([^<]*)</span>',
+            card, re.S,
+        ):
+            values[unescape(label).strip()] = unescape(value).strip()
+        plant = {}
+        capacity = values.get("Objektui priskirta galia, kW", "").replace(",", ".")
+        if match := re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*kW", capacity):
+            plant["assigned_capacity_kw"] = float(match[1])
+        assignment = values.get("Priskyrimo data", "")
+        if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", assignment):
+            try:
+                plant["assigned_on"] = date.fromisoformat(assignment).isoformat()
+            except ValueError:
+                pass
+        if plant:
+            plants.append(plant)
+    return plants

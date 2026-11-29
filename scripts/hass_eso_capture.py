@@ -151,6 +151,8 @@ def endpoint(host, path):
             return path
         if re.fullmatch(r"/objects/[0-9]+", path):
             return "/objects/{object}"
+        if re.fullmatch(r"/objects/[0-9]+/leased-power-plant", path):
+            return "/objects/{object}/leased-power-plant"
         if path.startswith("/user/login/tfa/"):
             return TFA_PATH
         if re.fullmatch(r"/access-rights/[^/]+/switch-to", path):

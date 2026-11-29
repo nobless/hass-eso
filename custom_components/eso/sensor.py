@@ -275,7 +275,7 @@ class ESOObjectDetailsSensor(RestoreSensor):
         if (state := await self.async_get_last_state()) is not None:
             self._attr_extra_state_attributes = {
                 key: value for key, value in state.attributes.items()
-                if key in FIELDS.values()
+                if key in FIELDS.values() or key == "assigned_power_plants"
             }
             self._attr_native_value = self._attr_extra_state_attributes.get("meter_type")
         self.async_on_remove(

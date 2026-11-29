@@ -18,7 +18,7 @@ from .energy_report import parse_energy_report
 from .form_parser import FormParser
 from .http_errors import request_failure
 from .meter_time import METER_TIMEZONE, meter_timestamp
-from .object_details import ObjectDetailsParser
+from .object_details import ObjectDetailsParser, parse_assigned_plants
 from .objects_parser import (
     SelectObjectsParser,
     clean_object_name,
@@ -795,7 +795,20 @@ class ESOClient:
             return {}
         parser = ObjectDetailsParser(include_meter_number=True)
         parser.feed(response.text)
-        return parser.details
+        details = parser.details
+        if not details:
+            return details
+        try:
+            plants = self.session.get(
+                f"{BASE_URL}/objects/{obj}/leased-power-plant",
+                cookies=self.cookies, allow_redirects=False, timeout=HTTP_TIMEOUT,
+            )
+            if plants.status_code == 200:
+                if assigned := parse_assigned_plants(plants.text):
+                    details["assigned_power_plants"] = assigned
+        except requests.exceptions.RequestException:
+            _LOGGER.debug("Could not read ESO assigned power plants")
+        return details
 
     def fetch_energy_report(self, meter_number: str) -> dict:
         """Fetch the default report and verify its selected meter."""

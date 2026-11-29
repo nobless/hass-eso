@@ -449,3 +449,20 @@ class ESOObjectDetailsTests(TestCase):
             "payment_method": "Sample method",
             "tariff_plan": "Sample tariff",
         })
+
+    def test_assigned_plants_keep_capacity_and_date_only(self):
+        card = """
+            <span class="object-body__bottom-blocks">
+              <span class="bottom-block">
+                <span class="value-title">Objektui priskirta galia, kW</span>
+                <span class="bottom-block__value">4,25 kW</span>
+              </span>
+              <span class="bottom-block">
+                <span class="value-title">Priskyrimo data</span>
+                <span class="bottom-block__value">2020-01-02</span>
+              </span>
+            </span>
+        """
+        expected = {"assigned_capacity_kw": 4.25, "assigned_on": "2020-01-02"}
+        self.assertEqual(eso.parse_assigned_plants("Synthetic address" + card * 2),
+                         [expected, expected])
