@@ -385,3 +385,48 @@ class IgnitisClientTests(TestCase):
         self.assertEqual(self.session.post.call_count, 1)
         self.assertEqual(urlsplit(self.session.post.call_args.args[0]).path, "/prisijungti")
         self.assertIsNone(client.token)
+
+
+class ESOEnergyReportTests(TestCase):
+    """Exercise report parsing using synthetic HTML and identifiers."""
+
+    def setUp(self):
+        self.html = """
+            <select name="object"><option value="123">Synthetic meter</option></select>
+            <select name="energy_report">
+                <option value="old">Previous period</option>
+                <option selected="selected" value="new">Synthetic period</option>
+            </select>
+            <tr><td>Objektui priskirta elektrinės galia</td><td><strong>4,5 kW</strong></td></tr>
+            <div class="info-title">Gauta iš tinklo</div>
+            <div class="info-value">1 234,500&nbsp;kWh</div>
+            <div class="info-title">Atiduota į tinklą</div>
+            <div class="info-value">0,000 kWh</div>
+            <div class="info-title">Už atgautą energijos kiekį (per metus)</div>
+            <div class="info-value"><strong>25,50 Eur</strong></div>
+            <div class="info-title">Kiek kartų viršyta galia</div>
+            <div class="info-value">0</div>
+            <div class="info-title">Apskaičiuota kaupiklio talpa</div>
+            <div class="info-value">7,5 kWh</div>
+        """
+
+    def test_period_localized_totals_and_optional_fields(self):
+        self.assertEqual(eso.parse_energy_report(self.html, "123"), {
+            "period": "Synthetic period",
+            "consumed": 1234.5,
+            "returned": 0.0,
+            "net": -1234.5,
+            "assigned_generation_kw": 4.5,
+            "recovered_energy_eur_per_year": 25.5,
+            "generation_limit_exceedances": 0.0,
+            "estimated_battery_capacity_kwh": 7.5,
+        })
+
+    def test_wrong_meter_and_invalid_totals_are_rejected(self):
+        self.assertEqual(eso.parse_energy_report(self.html, "456"), {})
+        self.assertEqual(eso.parse_energy_report(self.html.replace("0,000 kWh", "missing"), "123"), {})
+
+    def test_invalid_optional_value_does_not_hide_totals(self):
+        report = eso.parse_energy_report(self.html.replace("7,5 kWh", "not available"), "123")
+        self.assertEqual(report["consumed"], 1234.5)
+        self.assertNotIn("estimated_battery_capacity_kwh", report)

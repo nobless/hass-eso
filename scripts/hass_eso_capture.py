@@ -147,6 +147,10 @@ def endpoint(host, path):
     if path in STATIC_PATHS[host]:
         return path
     if host == ESO:
+        if path == "/energy-report":
+            return path
+        if re.fullmatch(r"/objects/[0-9]+", path):
+            return "/objects/{object}"
         if path.startswith("/user/login/tfa/"):
             return TFA_PATH
         if re.fullmatch(r"/access-rights/[^/]+/switch-to", path):
@@ -397,6 +401,25 @@ def collect(args, capture, requests, first, last, now):
         for phase, action in actions:
             ok, _ = capture.run(phase, action, object_id=alias)
             complete = complete and ok
+        if is_eso:
+            ok, details = capture.run(
+                "object_details", lambda: client.fetch_object_details(object_id), object_id=alias
+            )
+            if ok and details:
+                meter_number = details.get("meter_number")
+                capture.report["operations"][-1]["fields_present"] = sorted(
+                    key for key in details if key != "meter_number"
+                )
+                if meter_number:
+                    ok, report = capture.run(
+                        "energy_report", lambda: client.fetch_energy_report(meter_number),
+                        object_id=alias,
+                    )
+                    if ok and report:
+                        capture.report["operations"][-1]["fields_present"] = sorted(report)
+                    complete = complete and ok
+            else:
+                complete = complete and ok
         return complete
 
 

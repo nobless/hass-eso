@@ -143,3 +143,7 @@ After historical prices become available, run the Home Assistant action
 configuration entry. The action uses the meter's recorded hourly consumption and
 configured price entity to fill missing cost hours. It does not contact the
 energy provider. The log reports any hours that still lack a price.
+
+ESO captures also probe the object details and energy report for the first meter.
+They record only recognized field names, using a placeholder in object URLs.
+The report parser tests use synthetic HTML, meter identifiers, periods and values.
