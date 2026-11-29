@@ -431,6 +431,30 @@ class ESOEnergyReportTests(TestCase):
         self.assertEqual(report["consumed"], 1234.5)
         self.assertNotIn("estimated_battery_capacity_kwh", report)
 
+    def test_estimate_inputs_headroom_savings_and_inclusive_dates(self):
+        html = self.html.replace("Synthetic period", "2023 m. spalis – 2024 m. vasaris")
+        html += """
+            <tr><td>Objekto leistina generuoti galia</td><td>6,0 kW</td></tr>
+            <div class="info-title">Pasiekta maksimali atidavimo į tinklą galia</div>
+            <div class="info-value">5,5 kW</div>
+            <div class="info-title">Atsiskaitymas pagamintomis kilovatvalandėmis (30%)</div>
+            <div class="info-value">40,75 Eur</div>
+            <div class="recommendation-text">Rekomenduojamas atsiskaitymo būdas: Atsiskaitymas už atgautą energijos kiekį</div>
+            <div class="current-payment-method">Šiuo metu jums priskirtas atsiskaitymo būdas: Atsiskaitymas kilovatvalandėmis kiekiu pagal procentus</div>
+            <p>Trūkstamos energijos kaštai apskaičiuojami pagal tarifą – 0,250 Eur/kWh.</p>
+        """
+        report = eso.parse_energy_report(html, "123")
+        for key, expected in {
+            "report_start_date": "2023-10-01",
+            "report_end_date": "2024-02-29",
+            "export_capacity_headroom_kw": 0.5,
+            "estimated_annual_savings_eur": 15.25,
+            "generated_energy_settlement_percent": 30,
+            "shortfall_energy_rate_eur_per_kwh": 0.25,
+        }.items():
+            with self.subTest(key=key):
+                self.assertEqual(report[key], expected)
+
 
 class ESOObjectDetailsTests(TestCase):
     def test_supplier_logo_and_territory_without_action_labels(self):

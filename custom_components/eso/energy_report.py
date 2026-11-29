@@ -1,6 +1,8 @@
 """Read provider totals from ESO's default energy report."""
 
 import re
+from calendar import monthrange
+from datetime import date
 from decimal import Decimal
 from html import unescape
 
@@ -18,6 +20,43 @@ def _selected_option(html: str, name: str) -> tuple[str, str] | None:
             value = re.search(r'\bvalue=["\']([^"\']*)["\']', attrs)
             if value:
                 return unescape(value[1]), " ".join(unescape(label).split())
+    return None
+
+
+_MONTHS = (
+    "sausis", "vasaris", "kovas", "balandis", "gegužė", "birželis",
+    "liepa", "rugpjūtis", "rugsėjis", "spalis", "lapkritis", "gruodis",
+)
+
+
+def _report_dates(period: str) -> dict:
+    """Convert the displayed Lithuanian month range to inclusive dates."""
+    match = re.fullmatch(r"([0-9]{4}) m\. (\w+)\s*[-–—]\s*([0-9]{4}) m\. (\w+)", period.casefold())
+    if not match:
+        return {}
+    try:
+        first_year, last_year = int(match[1]), int(match[3])
+        first_month = _MONTHS.index(match[2]) + 1
+        last_month = _MONTHS.index(match[4]) + 1
+        start = date(first_year, first_month, 1)
+        end = date(last_year, last_month, monthrange(last_year, last_month)[1])
+    except ValueError:
+        return {}
+    if end < start:
+        return {}
+    return {"report_start_date": start.isoformat(), "report_end_date": end.isoformat()}
+
+
+def _settlement_estimate(method: str, details: dict) -> float | None:
+    """Match a portal method to its corresponding annual estimate."""
+    for phrase, key in (
+        ("už atgautą energijos kiekį", "recovered_energy_eur_per_year"),
+        ("už leistiną generuoti", "generation_capacity_eur_per_year"),
+        ("kilovatvalandėmis kiekiu pagal procentus", "generated_energy_eur_per_year"),
+        ("pagamintomis kilovatvalandėmis", "generated_energy_eur_per_year"),
+    ):
+        if phrase in method.casefold():
+            return details.get(key)
     return None
 
 
@@ -91,6 +130,33 @@ def parse_energy_report(html: str, meter_number: str) -> dict:
         match = re.search(rf'class=["\']{class_name}["\'][^>]*>\s*<h3\b[^>]*>.*?</h3>\s*<p\b[^>]*>(.*?)</p>', html, re.S)
         if match and (value := clean(match[1])):
             details[key] = value
+    details.update(_report_dates(period[1]))
+    limit = details.get("permitted_generation_kw")
+    peak = details.get("peak_export_kw")
+    if limit is not None and peak is not None:
+        details["export_capacity_headroom_kw"] = float(Decimal(str(limit)) - Decimal(str(peak)))
+
+    current = _settlement_estimate(details.get("current_settlement_method", ""), details)
+    recommended = _settlement_estimate(details.get("recommended_settlement_method", ""), details)
+    if current is not None and recommended is not None:
+        details["estimated_annual_savings_eur"] = float(
+            Decimal(str(current)) - Decimal(str(recommended))
+        )
+
+    generated_label = re.search(
+        r"Atsiskaitymas pagamintomis kilovatvalandėmis\s*\(([0-9]+(?:[.,][0-9]+)?)\s*%\)",
+        clean(html),
+    )
+    if generated_label:
+        share = float(generated_label[1].replace(",", "."))
+        if 0 <= share <= 100:
+            details["generated_energy_settlement_percent"] = share
+    shortfall = re.search(
+        r"Trūkstamos energijos kaštai.{0,400}?\b([0-9]+[.,][0-9]+)\s*Eur\s*/\s*kWh",
+        clean(html), re.I,
+    )
+    if shortfall:
+        details["shortfall_energy_rate_eur_per_kwh"] = float(shortfall[1].replace(",", "."))
     return {
         "period": period[1],
         **details,
