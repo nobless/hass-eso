@@ -423,7 +423,7 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
     async def async_step_ignitis_auth(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Verify the account password with the selected Ignitis login method."""
+        """Sign in once and use that response to discover the account's meters."""
         errors: dict[str, str] = {}
         if user_input is not None:
             self._auth_type = user_input[CONF_AUTH_TYPE]
@@ -436,15 +436,15 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
                 auth_type=self._auth_type,
             )
             try:
-                valid = await self.hass.async_add_executor_job(client.check_password)
-            except ESOConnectionError:
-                errors["base"] = "cannot_connect"
-            except ESOError:
-                errors["base"] = "unknown"
+                self._discovered = await self.hass.async_add_executor_job(
+                    client.discover_objects
+                )
+            except ESOError as error:
+                errors["base"] = _login_error(error)
             else:
-                if valid:
-                    return await self.async_step_objects()
-                errors["base"] = "invalid_auth"
+                if not self._discovered:
+                    return self.async_abort(reason="no_objects")
+                return await self.async_step_objects()
 
         return self._show_ignitis_auth_form(errors)
 
