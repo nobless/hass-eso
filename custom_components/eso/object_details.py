@@ -21,8 +21,9 @@ NUMERIC = {"import_limit_kw", "generation_limit_kw", "voltage_kv"}
 class ObjectDetailsParser(HTMLParser):
     """Read the second cell of recognized rows, ignoring controls."""
 
-    def __init__(self):
+    def __init__(self, *, include_meter_number=False):
         super().__init__()
+        self.include_meter_number = include_meter_number
         self.details = {}
         self.field = None
         self.cell = 0
@@ -31,8 +32,11 @@ class ObjectDetailsParser(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if tag == "tr":
             classes = (dict(attrs).get("class") or "").split()
+            fields = FIELDS
+            if self.include_meter_number:
+                fields = {**FIELDS, "number": "meter_number"}
             self.field = next(
-                (FIELDS[name] for name in FIELDS if f"object-row-{name}" in classes),
+                (fields[name] for name in fields if f"object-row-{name}" in classes),
                 None,
             )
             self.cell = 0

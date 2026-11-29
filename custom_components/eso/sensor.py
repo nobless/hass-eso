@@ -98,7 +98,12 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> N
         )
         if not is_ignitis:
             async_add_entities(
-                [ESOObjectDetailsSensor(entry, subentry)],
+                [
+                    ESOObjectDetailsSensor(entry, subentry),
+                    ESOEnergyReportSensor(entry, subentry, "consumed", "ESO report grid consumption"),
+                    ESOEnergyReportSensor(entry, subentry, "returned", "ESO report grid export"),
+                    ESOEnergyReportSensor(entry, subentry, "net", "ESO report net export"),
+                ],
                 config_subentry_id=subentry.subentry_id,
             )
         if not (
@@ -285,6 +290,41 @@ class ESOObjectDetailsSensor(RestoreSensor):
         if details := self._entry.runtime_data.object_details.get(self._object_id):
             self._attr_extra_state_attributes = details
             self._attr_native_value = details.get("meter_type", "Available")
+            self.async_write_ha_state()
+
+
+class ESOEnergyReportSensor(RestoreSensor):
+    """Show the default report for the meter and its published period."""
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+
+    def __init__(self, entry, subentry, metric, name):
+        self._entry = entry
+        self._object_id = subentry.data[CONF_ID]
+        self._metric = metric
+        self._attr_name = name
+        self._attr_device_info = meter_device_info(entry, subentry)
+        self._attr_unique_id = f"{entry.runtime_data.object_ids[self._object_id]}_report_{metric}"
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        if (last := await self.async_get_last_sensor_data()) is not None:
+            self._attr_native_value = last.native_value
+        if (state := await self.async_get_last_state()) is not None:
+            self._attr_extra_state_attributes = {"report_period": state.attributes.get("report_period")}
+        self.async_on_remove(async_dispatcher_connect(
+            self.hass, signal_import_status(self._entry.entry_id), self._refresh_report
+        ))
+        self._refresh_report()
+
+    @callback
+    def _refresh_report(self):
+        if report := self._entry.runtime_data.energy_reports.get(self._object_id):
+            self._attr_native_value = report[self._metric]
+            self._attr_extra_state_attributes = {"report_period": report["period"]}
             self.async_write_ha_state()
 
 

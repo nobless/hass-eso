@@ -14,6 +14,7 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 import requests
 from .const import HTTP_TIMEOUT, IMAP_TIMEOUT
+from .energy_report import parse_energy_report
 from .form_parser import FormParser
 from .http_errors import request_failure
 from .meter_time import METER_TIMEZONE, meter_timestamp
@@ -792,9 +793,19 @@ class ESOClient:
         )
         if response.status_code != 200:
             return {}
-        parser = ObjectDetailsParser()
+        parser = ObjectDetailsParser(include_meter_number=True)
         parser.feed(response.text)
         return parser.details
+
+    def fetch_energy_report(self, meter_number: str) -> dict:
+        """Fetch the default report and verify its selected meter."""
+        response = self.session.get(
+            f"{BASE_URL}/energy-report", cookies=self.cookies,
+            allow_redirects=False, timeout=HTTP_TIMEOUT,
+        )
+        if response.status_code != 200:
+            return {}
+        return parse_energy_report(response.text, meter_number)
 
     def fetch_stored(self, obj: str) -> dict[str, float]:
         """Return the storage-bank balance ESO reports for each month.

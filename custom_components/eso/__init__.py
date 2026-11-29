@@ -122,6 +122,7 @@ class ESORuntimeData:
     ignitis_balances: dict[str, float] = field(default_factory=dict)
     object_ids: dict[str, str] = field(default_factory=dict)
     latest_energy: dict[tuple[str, str], tuple[int, float]] = field(default_factory=dict)
+    energy_reports: dict[str, dict] = field(default_factory=dict)
     object_details: dict[str, dict] = field(default_factory=dict)
     import_status: dict = field(default_factory=dict)
 
@@ -774,6 +775,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                     except Exception as err:
                         _LOGGER.debug("Could not read ESO object details (%s)", type(err).__name__)
                     else:
+                        meter_number = details.pop("meter_number", None)
+                        if meter_number:
+                            try:
+                                report = await hass.async_add_executor_job(
+                                    client.fetch_energy_report, meter_number
+                                )
+                            except Exception as err:
+                                _LOGGER.debug("Could not read ESO energy report (%s)", type(err).__name__)
+                            else:
+                                if report:
+                                    entry.runtime_data.energy_reports[object_id] = report
                         if details:
                             entry.runtime_data.object_details[object_id] = details
             # Storage bank is an ESO portal feature; IgnitisClient has no fetch_stored
