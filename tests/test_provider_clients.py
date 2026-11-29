@@ -56,6 +56,7 @@ def json_response(url, payload):
 
 def mock_session():
     session = Mock(spec=requests.Session)
+    session.hooks = {"response": []}
     session.cookies = requests.cookies.RequestsCookieJar()
     return session
 
@@ -334,6 +335,27 @@ class IgnitisClientTests(TestCase):
                 "export_balance": 3,
             },
         )
+
+    def test_redirect_guard_allows_sso_callback_and_blocks_unknown_hosts(self):
+        response = html_response("https://e.ignitis.lt/prisijungti", "", status=302)
+        response.request = requests.Request("POST", response.url, data={"test": "fixture"}).prepare()
+        response.headers["Location"] = "https://energy-smart-api.ignitis.lt/users/auth"
+        ignitis._guard_redirect(response)
+        response.headers["Location"] = "https://example.invalid/"
+        with self.assertRaises(eso.ESOConnectionError):
+            ignitis._guard_redirect(response)
+
+    def test_backfill_stops_after_three_failures_but_empty_response_resets_count(self):
+        client = ignitis.IgnitisClient(USERNAME, PASSWORD)
+        end = DATE_FROM + timedelta(days=60)
+        with (
+            patch.object(client, "fetch", side_effect=[None, None, {}, None, None, None]) as fetch,
+            patch.object(ignitis.time, "sleep"),
+            self.assertLogs(ignitis.__name__) as logs,
+        ):
+            client.fetch_dataset_range(OBJECT_ID, DATE_FROM, end)
+        self.assertEqual(fetch.call_count, 6)
+        self.assertTrue(any("unattempted dates" in line for line in logs.output))
 
     def test_rate_limiting_propagates_from_login_and_usage(self):
         client = ignitis.IgnitisClient(USERNAME, PASSWORD)

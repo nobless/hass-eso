@@ -694,6 +694,8 @@ class ESOClient:
                 if self.manual_2fa:
                     raise ESOManualCodeRequired("ESO session expired while fetching data")
                 raise ESOConnectionError("ESO session expired while fetching data")
+            if response.status_code == 429:
+                raise ESORateLimitError("ESO is limiting data requests (HTTP 429)")
             response.raise_for_status()
             result = response.json()
         except requests.exceptions.RequestException as err:
@@ -719,14 +721,26 @@ class ESOClient:
         requests. The merged series is sorted chronologically because the
         statistics writer builds cumulative sums in iteration order."""
         self.dataset[obj] = {}
+        consecutive_failures = 0
         start = date_from
         while start <= date_to:
             end = min(start + timedelta(days=89), date_to)
             try:
                 self._merge_response(obj, self.fetch(obj, end, date_range=(start, end)))
+                consecutive_failures = 0
+            except ESORateLimitError:
+                raise
             except ESOConnectionError as err:
+                consecutive_failures += 1
                 _LOGGER.warning("ESO object %s: could not fetch %s to %s (%s)", obj, start.date(), end.date(), err)
             start = end + timedelta(days=1)
+            if consecutive_failures >= 3 and start <= date_to:
+                _LOGGER.warning(
+                    "ESO backfill stopped after %d consecutive failures; "
+                    "unattempted dates: %s through %s",
+                    consecutive_failures, start.date(), date_to.date(),
+                )
+                break
             if start <= date_to:
                 time.sleep(1)
         for consumption_type, series in self.dataset[obj].items():

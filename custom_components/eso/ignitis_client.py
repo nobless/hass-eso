@@ -2,6 +2,7 @@ import logging
 import re
 import time
 import uuid
+from urllib.parse import urljoin, urlsplit
 from collections import Counter
 from datetime import date, datetime, timedelta
 
@@ -36,6 +37,23 @@ SSO_TEMP_USER_DATAS_RE = re.compile(r"tempUserDatasId=([0-9a-fA-F-]{36})")
 _LOGGER = logging.getLogger(__name__)
 
 
+def _guard_redirect(response: requests.Response, **kwargs) -> None:
+    """Validate each redirect before Requests sends the next request."""
+    if not response.is_redirect:
+        return
+    target = urlsplit(urljoin(response.url, response.headers["Location"]))
+    source = urlsplit(response.url)
+    if target.scheme != "https" or target.netloc not in {
+        "e.ignitis.lt", "energy-smart-api.ignitis.lt",
+    }:
+        raise ESOConnectionError("Ignitis redirected outside its approved HTTPS hosts")
+    if target.netloc != source.netloc and (
+        "X-API-KEY" in response.request.headers
+        or (response.status_code in (307, 308) and response.request.body)
+    ):
+        raise ESOConnectionError("Ignitis redirect would forward credentials to another host")
+
+
 def _raise_for_status(response: requests.Response) -> None:
     if response.status_code == 429:
         raise ESORateLimitError("Ignitis is limiting requests (HTTP 429)")
@@ -54,6 +72,7 @@ class IgnitisClient:
         self.auth_type: str = auth_type
         self.dataset: dict = {}
         self.session: requests.Session = requests.Session()
+        self.session.hooks["response"].append(_guard_redirect)
         self.token: str | None = None
         self._objects: list[dict] = []
 
@@ -219,7 +238,7 @@ class IgnitisClient:
         obj: str,
         reference_date: datetime | None = None,
         date_range: tuple[date, date] | None = None,
-    ) -> dict:
+    ) -> dict | None:
         headers = {
             "X-API-KEY": self.token,
         }
@@ -251,12 +270,12 @@ class IgnitisClient:
                 "Ignitis object %s: request for %s to %s failed (%s)",
                 obj, first, last, request_failure(e),
             )
-            return {}
+            return None
 
     def fetch_dataset(self, obj: str, date: datetime) -> dict | None:
         self.dataset[obj] = {}
         data = self.fetch(obj, date)
-        self.dataset[obj] = self.parse_dataset(data)
+        self.dataset[obj] = self.parse_dataset(data or {})
         return self.dataset[obj]
 
     def fetch_dataset_range(
@@ -294,6 +313,7 @@ class IgnitisClient:
             chunks.append((start, end))
             start = end + timedelta(days=1)
         gaps: list[str] = []
+        consecutive_failures = 0
         for index, (start, end) in enumerate(chunks, start=1):
             if index > 1:
                 time.sleep(1)
@@ -309,9 +329,20 @@ class IgnitisClient:
             raw = self.fetch(obj, date_range=(start, end))
             gap = (
                 self._describe_gap(self._merge_response(obj, raw), start, end)
-                if raw
+                if raw is not None
                 else "request failed"
             )
+            consecutive_failures = 0 if raw is not None else consecutive_failures + 1
+            if consecutive_failures >= 3 and index < len(chunks):
+                unfinished = chunks[index][0]
+                gaps.append(f"{start}..{end}: request failed")
+                gaps.append(f"{unfinished}..{last}: not attempted")
+                _LOGGER.warning(
+                    "Ignitis backfill stopped after %d consecutive request failures; "
+                    "unattempted dates: %s through %s",
+                    consecutive_failures, unfinished, last,
+                )
+                break
             if gap:
                 _LOGGER.warning(
                     "Ignitis: chunk %s..%s is incomplete (%s)", start, end, gap

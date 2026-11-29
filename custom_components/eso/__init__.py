@@ -23,6 +23,7 @@ from homeassistant.components.recorder.statistics import (
 from homeassistant.components.recorder.tasks import SynchronizeTask
 from homeassistant.config_entries import ConfigEntry, SOURCE_IMPORT
 from homeassistant.const import (
+    EVENT_HOMEASSISTANT_STARTED,
     CONF_ID,
     CONF_NAME,
     CONF_PASSWORD,
@@ -407,6 +408,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         pending_days.add(day)
         await async_save_pending_days()
 
+    async def async_startup_import(event) -> None:
+        now = dt_util.now().astimezone(METER_TIMEZONE)
+        if provider == PROVIDER_IGNITIS:
+            due = now.replace(hour=IGNITIS_IMPORT_HOUR, minute=IGNITIS_IMPORT_MINUTE, second=0, microsecond=0)
+        else:
+            due = now.replace(
+                hour=DAILY_IMPORT_WINDOW_START_HOUR, minute=DAILY_IMPORT_WINDOW_START_MINUTE,
+                second=0, microsecond=0,
+            ) + timedelta(seconds=DAILY_IMPORT_WINDOW_SECONDS)
+        # Leave today's upcoming import to the scheduler.
+        if now < due:
+            return
+        try:
+            await async_import_generation(now, recover_pending=True, startup=True)
+        except Exception:
+            _LOGGER.exception("[%s %s] Startup catch-up failed", provider, entry.entry_id)
+
     async def async_import_generation(
         now: datetime,
         retry: int = 0,
@@ -414,13 +432,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         date_to: datetime | None = None,
         *,
         recover_pending: bool = False,
+        startup: bool = False,
     ) -> bool:
         if unloaded or hass.is_stopping:
             return False
         # The task, rather than the service or timer awaiting it, owns the
         # lock. Canceling the waiter must not unlock a running executor job.
         task = hass.async_create_task(
-            async_run_locked_import(now, retry, date_from, date_to, recover_pending),
+            async_run_locked_import(now, retry, date_from, date_to, recover_pending, startup),
             f"{DOMAIN} import {entry.entry_id}",
         )
         return await asyncio.shield(task)
@@ -431,6 +450,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         date_from: datetime | None,
         date_to: datetime | None,
         recover_pending: bool,
+        startup: bool,
     ) -> bool:
         # Login mutates the HTTP session and clears the dataset. Keep scheduled,
         # retry and manual jobs from sharing either object at the same time.
@@ -440,6 +460,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 # must read the previous import's committed sums as its anchor.
                 await _async_sync_recorder(hass)
                 await async_load_pending_days()
+                if startup:
+                    day = now.astimezone(METER_TIMEZONE).date() - timedelta(days=1)
+                    ids = {
+                        _statistic_id(obj, metric)
+                        for obj in _entry_objects(entry)
+                        for metric in (CONF_CONSUMED, CONF_RETURNED)
+                        if obj.get(metric)
+                    }
+                    expected = set(hourly_timestamps(day))
+                    if not ids:
+                        return True
+                    rows = await get_instance(hass).async_add_executor_job(
+                        statistics_during_period, hass, day_start(day),
+                        day_start(day + timedelta(days=1)), ids, "hour", None, {"sum"},
+                    )
+                    if all(
+                        expected.issubset(row["start"] for row in rows.get(stat_id, ())
+                                          if row.get("sum") is not None)
+                        for stat_id in ids
+                    ) and not pending_days:
+                        _LOGGER.debug("[%s %s] Startup catch-up skipped; statistics already present", provider, entry.entry_id)
+                        return True
+                    _LOGGER.info("[%s %s] Startup catch-up for %s", provider, entry.entry_id, day)
                 if date_from is None and retry == 0:
                     await async_track_ignitis_day(now)
                 try:
@@ -767,6 +810,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
     )
     schedule_daily_import(dt_util.now())
     entry.async_on_unload(cancel_daily_import)
+    if not hass.is_running:
+        entry.async_on_unload(
+            hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, async_startup_import)
+        )
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _async_register_services(hass)
