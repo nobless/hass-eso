@@ -102,7 +102,7 @@
       },
       "manual_otp": {
         "title": "Enter the ESO one-time code",
-        "description": "Enter the six-digit code from ESO. To return to the menu and resend, clear the field and select Submit.",
+        "description": "Enter the six-digit code from ESO. Select Resend code if you need a new one.",
         "data": {
           "code": "One-time code (OTP)"
         }
@@ -114,10 +114,6 @@
           "auth_type": "Login method",
           "password": "New Ignitis password (optional)"
         }
-      },
-      "manual_code_menu": {
-        "title": "ESO one-time code",
-        "description": "Enter the code from your ESO email or request a fresh code if it hasn’t arrived."
       }
     },
     "error": {
@@ -207,14 +203,10 @@
       },
       "manual_otp": {
         "title": "Enter the ESO one-time code",
-        "description": "Enter the six-digit code from ESO. To return to the menu and resend, clear the field and select Submit.",
+        "description": "Enter the six-digit code from ESO. Select Resend code if you need a new one.",
         "data": {
           "code": "One-time code (OTP)"
         }
-      },
-      "manual_code_menu": {
-        "title": "ESO one-time code",
-        "description": "Enter the code from your ESO email or request a fresh code if it hasn’t arrived."
       }
     },
     "error": {

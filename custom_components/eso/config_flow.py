@@ -348,12 +348,6 @@ class _ManualTwoFactorFlow:
             description_placeholders={"username": username},
         )
 
-    async def async_step_manual_code_menu(self, user_input=None) -> ConfigFlowResult:
-        return self.async_show_menu(
-            step_id="manual_code_menu",
-            menu_options={"manual_otp": "Enter code", "manual_resend": "Resend code"},
-        )
-
     async def async_step_manual_resend(self, user_input=None) -> ConfigFlowResult:
         return await self.async_step_manual_login()
 
@@ -366,7 +360,7 @@ class _ManualTwoFactorFlow:
             if code == _OTP_RESEND_ACTION:
                 return await self.async_step_manual_resend()
             if not code:
-                return await self.async_step_manual_code_menu()
+                return self._show_manual_otp({CONF_OTP_CODE: "invalid_otp"})
             if self._manual_client is None:
                 return self._show_manual_login({"base": "eso_code_expired"})
             if not re.fullmatch(r"[0-9]{6}", code):
