@@ -22,7 +22,9 @@ customElements.whenDefined("step-flow-form").then(() => {
 
     button = document.createElement("ha-button");
     button.dataset.esoResend = "";
-    button.textContent = "Resend code";
+    button.textContent = document.documentElement.lang.toLowerCase().startsWith("lt")
+      ? "Siųsti kodą dar kartą"
+      : "Resend code";
     button.style.marginTop = "var(--ha-space-4, 16px)";
     button.addEventListener("click", async () => {
       if (this._loading || button.disabled) return;

@@ -29,12 +29,13 @@ async def async_setup_entry(hass, entry, async_add_entities):
 class ImportNowButton(ButtonEntity):
     """Run the same import as the account's scheduled job."""
 
+    _attr_has_entity_name = True
     _attr_icon = "mdi:sync"
 
     def __init__(self, entry, meter=None, *, primary=True):
         self._entry = entry
         self._attr_device_info = meter_device_info(entry, meter) if meter else account_device_info(entry)
-        self._attr_name = "Import now"
+        self._attr_translation_key = "import_now"
         self._attr_unique_id = f"{entry.entry_id}_import_now"
         if not primary:
             self._attr_unique_id += f"_{meter.subentry_id}"
@@ -57,7 +58,7 @@ class RefreshESOReportButton(ButtonEntity):
     """Refresh ESO portal meter details and the annual report."""
 
     _attr_has_entity_name = True
-    _attr_name = "Refresh ESO report"
+    _attr_translation_key = "refresh_eso_report"
     _attr_icon = "mdi:refresh"
 
     def __init__(self, entry, meter):

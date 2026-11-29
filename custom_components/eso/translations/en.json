@@ -381,5 +381,106 @@
         "sso": "Self sign portal"
       }
     }
+  },
+  "entity": {
+    "sensor": {
+      "next_energy_import": {
+        "name": "Next energy import"
+      },
+      "next_eso_report": {
+        "name": "Next ESO report"
+      },
+      "latest_hourly_energy_consumed": {
+        "name": "Latest hourly energy consumed"
+      },
+      "latest_hourly_energy_returned": {
+        "name": "Latest hourly energy returned"
+      },
+      "total_energy_used": {
+        "name": "Total energy used"
+      },
+      "energy_consumed_this_month": {
+        "name": "Energy consumed this month"
+      },
+      "energy_returned_this_month": {
+        "name": "Energy returned this month"
+      },
+      "meter_details": {
+        "name": "Meter details"
+      },
+      "stored_energy": {
+        "name": "Stored energy"
+      },
+      "import_status": {
+        "name": "Import status",
+        "state": {
+          "waiting": "Waiting",
+          "success": "Success",
+          "incomplete": "Incomplete"
+        }
+      },
+      "eso_portal_consumption_this_month": {
+        "name": "ESO portal consumption this month"
+      },
+      "eso_portal_export_this_month": {
+        "name": "ESO portal export this month"
+      },
+      "eso_report_grid_consumption": {
+        "name": "ESO report grid consumption"
+      },
+      "eso_report_grid_export": {
+        "name": "ESO report grid export"
+      },
+      "eso_report_net_export": {
+        "name": "ESO report net export"
+      },
+      "eso_report_period": {
+        "name": "ESO report period"
+      },
+      "assigned_generation_capacity": {
+        "name": "Assigned generation capacity"
+      },
+      "permitted_generation_capacity": {
+        "name": "Permitted generation capacity"
+      },
+      "peak_grid_export": {
+        "name": "Peak grid export"
+      },
+      "export_capacity_headroom": {
+        "name": "Export capacity headroom"
+      },
+      "generation_limit_utilization": {
+        "name": "Generation limit utilization"
+      },
+      "generation_limit_exceedances": {
+        "name": "Generation limit exceedances"
+      },
+      "estimated_annual_settlement_savings": {
+        "name": "Estimated annual settlement savings"
+      },
+      "recommended_eso_settlement_method": {
+        "name": "Recommended ESO settlement method"
+      },
+      "current_eso_settlement_method": {
+        "name": "Current ESO settlement method"
+      },
+      "estimated_battery_capacity": {
+        "name": "Estimated battery capacity"
+      },
+      "estimated_summer_backup": {
+        "name": "Estimated summer backup"
+      },
+      "estimated_winter_backup": {
+        "name": "Estimated winter backup"
+      }
+    },
+    "button": {
+      "import_now": {
+        "name": "Import now"
+      },
+      "refresh_eso_report": {
+        "name": "Refresh ESO report"
+      }
+    }
   }
 }

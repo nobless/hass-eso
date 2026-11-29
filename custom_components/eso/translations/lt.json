@@ -1,0 +1,486 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Paskyra",
+        "description": "ESO naudokite https://mano.eso.lt/ savitarnos paskyrą. Prisijungdami prie „Ignitis“, naudokite tuos pačius duomenis kaip programėlėje „Energy Smart“.",
+        "data": {
+          "provider": "Duomenų teikėjas",
+          "username": "Naudotojo vardas arba el. paštas",
+          "password": "Slaptažodis"
+        },
+        "data_description": {
+          "provider": "ESO el. paštu atsiųstą kodą galite įvesti rankiniu būdu arba nuskaityti automatiškai per IMAP. Prie „Ignitis“ galima jungtis tiesiogiai arba per savitarną. Pašto dėžutės nereikia.",
+          "username": "Duomenų teikėjo paskyros naudotojo vardas arba el. pašto adresas.",
+          "password": "Prisijungiant patikrinamas paskyros slaptažodis."
+        }
+      },
+      "ignitis_auth": {
+        "title": "Prisijungimo prie „Ignitis“ būdas",
+        "description": "Pasirinkite, kaip „Home Assistant“ prisijungs prie „Ignitis“ paskyros {username}. Naudojamas paskyros žingsnyje įvestas slaptažodis. Pirmiausia bandykite jungtis tiesiogiai. Jei teisingi duomenys atmetami, rinkitės prisijungimą per savitarną, kaip programėlėje.",
+        "data": {
+          "auth_type": "Prisijungimo būdas",
+          "password": "Slaptažodis"
+        },
+        "data_description": {
+          "auth_type": "Jungiantis tiesiogiai duomenys siunčiami į „Energy Smart“ API. Jungiantis per savitarną naudojama e.ignitis.lt, kaip programėlėje.",
+          "password": "Palikite tuščią, jei norite naudoti jau įvestą slaptažodį, arba įveskite pataisytą."
+        }
+      },
+      "imap": {
+        "title": "Dviejų veiksnių autentifikavimas el. paštu",
+        "description": "Nurodykite pašto dėžutę, į kurią siunčiami ESO kodai, kad „Home Assistant“ galėtų juos nuskaityti automatiškai. „Gmail“ naudokite programos slaptažodį (https://support.google.com/accounts/answer/185833).",
+        "data": {
+          "password": "ESO slaptažodis (neprivaloma)",
+          "imap_username": "Pašto dėžutės naudotojo vardas",
+          "imap_password": "Pašto dėžutės slaptažodis",
+          "host": "IMAP serverio adresas",
+          "port": "IMAP serverio prievadas (SSL)",
+          "sender": "Kodo siuntėjo adresas",
+          "folder": "Pašto aplankas"
+        },
+        "data_description": {
+          "password": "Įveskite pataisytą ESO slaptažodį arba palikite tuščią, jei norite naudoti paskyros žingsnyje įvestą slaptažodį.",
+          "imap_username": "Pašto dėžutės, į kurią siunčiami ESO kodai, prisijungimo vardas (pvz., vardas@gmail.com).",
+          "imap_password": "Pašto dėžutės slaptažodis. „Gmail“ naudokite programos slaptažodį.",
+          "host": "IMAP serverio adresas, pvz., imap.gmail.com.",
+          "port": "IMAP SSL prievadas, paprastai 993.",
+          "sender": "Kodo ieškoma tik laiškuose iš šio adreso.",
+          "folder": "Aplankas, kuriame ieškoma kodo, paprastai INBOX."
+        }
+      },
+      "objects": {
+        "title": "Pasirinkite objektus",
+        "description": "Paskyroje rasti objektai pateikti pagal adresą. Pasirinkite, kurių objektų duomenis stebėsite „Home Assistant“.",
+        "data": {
+          "selected": "Stebimi objektai"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Keisti ESO paskyros nustatymus",
+        "description": "Patikrinkite ESO paskyrą {username} ir pašto dėžutę, į kurią siunčiamas kodas. Palikite paskyros slaptažodį tuščią, jei norite naudoti išsaugotą. „Gmail“ naudokite programos slaptažodį.",
+        "data": {
+          "password": "ESO slaptažodis",
+          "imap_username": "Pašto dėžutės naudotojo vardas",
+          "imap_password": "Pašto dėžutės slaptažodis",
+          "host": "IMAP serverio adresas",
+          "port": "IMAP serverio prievadas (SSL)",
+          "sender": "Kodo siuntėjo adresas",
+          "folder": "Pašto aplankas"
+        },
+        "data_description": {
+          "password": "Palikite tuščią, jei norite naudoti išsaugotą paskyros slaptažodį.",
+          "imap_username": "Pašto dėžutės, į kurią siunčiami ESO kodai, prisijungimo vardas.",
+          "imap_password": "Palikite tuščią, jei norite naudoti išsaugotą to paties serverio ir naudotojo slaptažodį. „Gmail“ naudokite programos slaptažodį.",
+          "host": "IMAP serverio adresas, pvz., imap.gmail.com.",
+          "port": "IMAP SSL prievadas, paprastai 993.",
+          "sender": "Kodo ieškoma tik laiškuose iš šio adreso.",
+          "folder": "Aplankas, kuriame ieškoma kodo, paprastai INBOX."
+        }
+      },
+      "eso_2fa": {
+        "title": "ESO dviejų veiksnių autentifikavimas",
+        "description": "Pasirinkite, kaip „Home Assistant“ gaus ESO el. paštu siunčiamą kodą.",
+        "menu_options": {
+          "imap": "Automatiškai nuskaityti kodus per IMAP",
+          "manual_login": "Įvesti el. paštu gautą kodą rankiniu būdu"
+        }
+      },
+      "reauth_2fa": {
+        "title": "Iš naujo prijungti ESO paskyrą",
+        "menu_options": {
+          "reauth_confirm": "Atnaujinti IMAP nustatymus",
+          "manual_login": "Įvesti el. paštu gautą kodą rankiniu būdu"
+        }
+      },
+      "manual_login": {
+        "title": "Prašyti ESO kodo el. paštu",
+        "description": "Pateikite formą, kad dar kartą paprašytumėte paskyros {username} kodo. Jei ESO atmetė prisijungimą, įveskite dabartinį paskyros slaptažodį.",
+        "data": {
+          "password": "ESO paskyros slaptažodis"
+        }
+      },
+      "manual_otp": {
+        "title": "Įveskite vienkartinį ESO kodą",
+        "description": "Įveskite šešių skaitmenų ESO kodą. Jei reikia naujo kodo, pasirinkite „Siųsti kodą dar kartą“.",
+        "data": {
+          "code": "Vienkartinis kodas"
+        }
+      },
+      "ignitis_reauth": {
+        "title": "Iš naujo prijungti „Ignitis“ paskyrą",
+        "description": "Pasirinkite paskyros {username} prisijungimo būdą. Palikite slaptažodį tuščią, jei norite naudoti išsaugotą.",
+        "data": {
+          "auth_type": "Prisijungimo būdas",
+          "password": "Naujas „Ignitis“ slaptažodis (neprivaloma)"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Nepavyko prisijungti prie duomenų teikėjo. Bandykite dar kartą.",
+      "provider_rate_limited": "Duomenų teikėjas riboja užklausas. Prieš bandydami dar kartą palaukite.",
+      "eso_unexpected_page": "Prisijungiant ESO grąžino netikėtą puslapį. Bandykite vėliau arba patikrinkite, ar ESO savitarna veikia.",
+      "eso_code_unavailable": "ESO nepateikė tinkamos kodo įvedimo formos. Paprašykite naujo kodo.",
+      "eso_code_expired": "ESO kodo sesija baigėsi. Pateikite formą, kad gautumėte naują kodą.",
+      "imap_failed": "Nepavyko pasiekti ESO kodų pašto dėžutės. Patikrinkite IMAP adresą, prievadą, prisijungimo duomenis ir aplanką.",
+      "invalid_auth": "Neteisingas naudotojo vardas arba slaptažodis.",
+      "imap_required": "Dviejų veiksnių autentifikavimui būtinas pašto dėžutės naudotojo vardas ir slaptažodis.",
+      "twofa_failed": "Nepavyko automatiškai patvirtinti ESO kodo. Patikrinkite, ar laiškas gautas nurodytame aplanke ir ar sutampa siuntėjas.",
+      "no_objects_selected": "Pasirinkite bent vieną objektą.",
+      "unknown": "Netikėta klaida. Išsamiau žr. žurnalus.",
+      "invalid_otp": "Įveskite naujausią šešių skaitmenų ESO kodą."
+    },
+    "abort": {
+      "already_configured": "Ši paskyra jau sukonfigūruota.",
+      "no_objects": "Šioje paskyroje objektų nerasta.",
+      "reauth_successful": "Nustatymai sėkmingai atnaujinti.",
+      "manual_discovery_failed": "Prie ESO prisijungta, tačiau nepavyko gauti objektų. Bandykite pridėti integraciją dar kartą."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Paskyros nustatymai",
+        "menu_options": {
+          "schedule": "Importavimo tvarkaraštis",
+          "account_login": "Prisijungimas prie paskyros"
+        }
+      },
+      "update_imap": {
+        "title": "Atnaujinti ESO pašto dėžutės nustatymus",
+        "description": "Atnaujinkite paskyros {username} slaptažodį ir IMAP pašto dėžutę.",
+        "data": {
+          "password": "Slaptažodis",
+          "auth_type": "Prisijungimo būdas",
+          "imap_username": "Pašto dėžutės naudotojo vardas",
+          "imap_password": "Pašto dėžutės slaptažodis",
+          "host": "IMAP serverio adresas",
+          "port": "IMAP serverio prievadas (SSL)",
+          "sender": "Kodo siuntėjo adresas",
+          "folder": "Pašto aplankas"
+        },
+        "data_description": {
+          "password": "Palikite tuščią, jei norite naudoti išsaugotą paskyros slaptažodį.",
+          "auth_type": "Tik „Ignitis“. Jungiantis tiesiogiai duomenys siunčiami į „Energy Smart“ API. Jungiantis per savitarną naudojama e.ignitis.lt, kaip programėlėje.",
+          "imap_username": "Pašto dėžutės, į kurią siunčiami ESO kodai, prisijungimo vardas.",
+          "imap_password": "Palikite tuščią, jei norite naudoti išsaugotą to paties serverio ir naudotojo slaptažodį. „Gmail“ naudokite programos slaptažodį.",
+          "host": "IMAP serverio adresas, pvz., imap.gmail.com.",
+          "port": "IMAP SSL prievadas, paprastai 993.",
+          "sender": "Kodo ieškoma tik laiškuose iš šio adreso.",
+          "folder": "Aplankas, kuriame ieškoma kodo, paprastai INBOX."
+        }
+      },
+      "eso_2fa": {
+        "title": "ESO dviejų veiksnių autentifikavimas",
+        "menu_options": {
+          "update_imap": "Automatiškai nuskaityti kodus per IMAP",
+          "manual_login": "Įvesti el. paštu gautą kodą rankiniu būdu"
+        }
+      },
+      "manual_login": {
+        "title": "Prašyti ESO kodo el. paštu",
+        "description": "Pateikite formą, kad dar kartą paprašytumėte paskyros {username} kodo. Jei ESO atmetė prisijungimą, įveskite dabartinį paskyros slaptažodį.",
+        "data": {
+          "password": "ESO paskyros slaptažodis"
+        }
+      },
+      "manual_otp": {
+        "title": "Įveskite vienkartinį ESO kodą",
+        "description": "Įveskite šešių skaitmenų ESO kodą. Jei reikia naujo kodo, pasirinkite „Siųsti kodą dar kartą“.",
+        "data": {
+          "code": "Vienkartinis kodas"
+        }
+      },
+      "account_login": {
+        "title": "Atnaujinti prisijungimo duomenis",
+        "description": "Atnaujinkite paskyros {username} slaptažodį. ESO paskyrai čia taip pat galima keisti pašto dėžutės nustatymus, o „Ignitis“ paskyrai – prisijungimo būdą. Kitai paskyrai pridėkite naują integracijos įrašą.",
+        "data": {
+          "password": "Slaptažodis",
+          "auth_type": "Prisijungimo būdas",
+          "imap_username": "Pašto dėžutės naudotojo vardas",
+          "imap_password": "Pašto dėžutės slaptažodis",
+          "host": "IMAP serverio adresas",
+          "port": "IMAP serverio prievadas (SSL)",
+          "sender": "Kodo siuntėjo adresas",
+          "folder": "Pašto aplankas"
+        },
+        "data_description": {
+          "password": "Palikite tuščią, jei norite naudoti išsaugotą paskyros slaptažodį.",
+          "auth_type": "Tik „Ignitis“. Jungiantis tiesiogiai duomenys siunčiami į „Energy Smart“ API. Jungiantis per savitarną naudojama e.ignitis.lt, kaip programėlėje.",
+          "imap_username": "Pašto dėžutės, į kurią siunčiami ESO kodai, prisijungimo vardas.",
+          "imap_password": "Palikite tuščią, jei norite naudoti išsaugotą to paties serverio ir naudotojo slaptažodį. „Gmail“ naudokite programos slaptažodį.",
+          "host": "IMAP serverio adresas, pvz., imap.gmail.com.",
+          "port": "IMAP SSL prievadas, paprastai 993.",
+          "sender": "Kodo ieškoma tik laiškuose iš šio adreso.",
+          "folder": "Aplankas, kuriame ieškoma kodo, paprastai INBOX."
+        }
+      },
+      "schedule": {
+        "title": "Importavimo tvarkaraštis",
+        "data": {
+          "import_run_time": "Suplanuotas paleidimo laikas",
+          "import_interval_days": "Energijos duomenų importavimo intervalas (dienomis)",
+          "report_interval_days": "ESO ataskaitos atnaujinimo intervalas (dienomis)"
+        },
+        "data_description": {
+          "import_run_time": "Lietuvos vietos laikas. Palikite tuščią, jei norite naudoti numatytąjį teikėjo laiką. Suėjus intervalui, ESO ataskaita atnaujinama per šį importavimą.",
+          "import_interval_days": "Taikoma suplanuotam energijos duomenų importavimui ir ESO savitarnos mėnesio suvestinėms.",
+          "report_interval_days": "Praėjus šiam intervalui, metinė ataskaita ir skaitiklio informacija atnaujinama per pirmą suplanuotą importavimą."
+        }
+      }
+    },
+    "error": {
+      "invalid_interval": "Įveskite sveiką dienų skaičių.",
+      "cannot_connect": "Nepavyko prisijungti prie duomenų teikėjo. Bandykite dar kartą.",
+      "provider_rate_limited": "Duomenų teikėjas riboja užklausas. Prieš bandydami dar kartą palaukite.",
+      "eso_unexpected_page": "Prisijungiant ESO grąžino netikėtą puslapį. Bandykite vėliau arba patikrinkite, ar ESO savitarna veikia.",
+      "eso_code_unavailable": "ESO nepateikė tinkamos kodo įvedimo formos. Paprašykite naujo kodo.",
+      "eso_code_expired": "ESO kodo sesija baigėsi. Pateikite formą, kad gautumėte naują kodą.",
+      "imap_failed": "Nepavyko pasiekti ESO kodų pašto dėžutės. Patikrinkite IMAP adresą, prievadą, prisijungimo duomenis ir aplanką.",
+      "invalid_auth": "Neteisingas naudotojo vardas arba slaptažodis.",
+      "imap_required": "Dviejų veiksnių autentifikavimui būtinas pašto dėžutės naudotojo vardas ir slaptažodis.",
+      "twofa_failed": "Nepavyko automatiškai patvirtinti ESO kodo. Patikrinkite, ar laiškas gautas nurodytame aplanke ir ar sutampa siuntėjas.",
+      "unknown": "Netikėta klaida. Išsamiau žr. žurnalus.",
+      "invalid_otp": "Įveskite naujausią šešių skaitmenų ESO kodą."
+    }
+  },
+  "config_subentries": {
+    "object": {
+      "title": "Objektas",
+      "initiate_flow": {
+        "user": "Pridėti objektą"
+      },
+      "entry_type": "Objektas",
+      "step": {
+        "user": {
+          "title": "Pridėti objektą",
+          "description": "Pasirinkite norimą pridėti paskyros objektą. Objektai pateikti pagal adresą.",
+          "data": {
+            "object": "Objektas"
+          }
+        },
+        "settings": {
+          "title": "Objekto nustatymai",
+          "description": "Objekto {name} nustatymai.",
+          "data": {
+            "name": "Pavadinimas",
+            "consumed": "Stebėti suvartotą energiją",
+            "returned": "Stebėti į tinklą atiduotą energiją",
+            "price_entity": "Kainos esybė (sąnaudų apskaita)",
+            "price_currency": "Kainos valiuta",
+            "fixed_price": "Fiksuota kWh kaina",
+            "export_balance": "Stebėti atiduotos energijos balansą"
+          },
+          "data_description": {
+            "name": "Pavadinimas, rodomas energijos skydelyje.",
+            "consumed": "Rinkti iš tinklo suvartotos energijos statistiką.",
+            "returned": "Rinkti į tinklą atiduotos energijos statistiką.",
+            "price_entity": "Pasirinkus elektros kainos jutiklį, skaičiuojama sąnaudų statistika.",
+            "price_currency": "Sąnaudų statistikos valiuta, pvz., EUR.",
+            "fixed_price": "Neprivaloma fiksuota kWh kaina sąnaudoms skaičiuoti, kai nepasirinkta kainos esybė.",
+            "export_balance": "Stebėti „Ignitis“ pateikiamą atiduotos energijos balansą."
+          }
+        },
+        "reconfigure": {
+          "title": "Objekto nustatymai",
+          "description": "Objekto {name} nustatymai.",
+          "data": {
+            "name": "Pavadinimas",
+            "consumed": "Stebėti suvartotą energiją",
+            "returned": "Stebėti į tinklą atiduotą energiją",
+            "price_entity": "Kainos esybė (sąnaudų apskaita)",
+            "price_currency": "Kainos valiuta",
+            "fixed_price": "Fiksuota kWh kaina",
+            "export_balance": "Stebėti atiduotos energijos balansą"
+          },
+          "data_description": {
+            "name": "Pavadinimas, rodomas energijos skydelyje.",
+            "consumed": "Rinkti iš tinklo suvartotos energijos statistiką.",
+            "returned": "Rinkti į tinklą atiduotos energijos statistiką.",
+            "price_entity": "Pasirinkus elektros kainos jutiklį, skaičiuojama sąnaudų statistika.",
+            "price_currency": "Sąnaudų statistikos valiuta, pvz., EUR.",
+            "fixed_price": "Neprivaloma fiksuota kWh kaina sąnaudoms skaičiuoti, kai nepasirinkta kainos esybė.",
+            "export_balance": "Stebėti „Ignitis“ pateikiamą atiduotos energijos balansą."
+          }
+        }
+      },
+      "abort": {
+        "all_configured": "Visi rasti objektai jau sukonfigūruoti.",
+        "reconfigure_successful": "Objekto nustatymai sėkmingai atnaujinti.",
+        "cannot_connect": "Nepavyko prisijungti prie duomenų teikėjo. Bandykite dar kartą.",
+        "provider_rate_limited": "Duomenų teikėjas riboja užklausas. Prieš bandydami dar kartą palaukite.",
+        "eso_unexpected_page": "Prisijungiant ESO grąžino netikėtą puslapį. Bandykite vėliau arba patikrinkite, ar ESO savitarna veikia.",
+        "eso_code_unavailable": "ESO nepateikė tinkamos kodo įvedimo formos. Paprašykite naujo kodo.",
+        "eso_code_expired": "ESO kodo sesija baigėsi. Iš naujo prisijunkite integracijoje, kad gautumėte naują kodą.",
+        "imap_failed": "Nepavyko pasiekti ESO kodų pašto dėžutės. Patikrinkite IMAP adresą, prievadą, prisijungimo duomenis ir aplanką.",
+        "invalid_auth": "Išsaugoti prisijungimo duomenys atmesti. Nustatymuose atnaujinkite paskyros slaptažodį arba, jei naudojate „Ignitis“, bandykite kitą prisijungimo būdą.",
+        "twofa_failed": "Nepavyko užbaigti dviejų veiksnių autentifikavimo. Patikrinkite paskyros pašto dėžutės (IMAP) nustatymus.",
+        "unknown": "Netikėta klaida. Išsamiau žr. žurnalus.",
+        "manual_reauth_required": "ESO sesija baigėsi. Iš naujo prisijunkite per „Home Assistant“ ir bandykite pridėti objektą dar kartą."
+      }
+    }
+  },
+  "services": {
+    "import_now": {
+      "name": "Importuoti dabar",
+      "description": "Prisijungia prie ESO arba „Ignitis“ ir importuoja naujausią suvartojimo statistiką.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Paskyra",
+          "description": "Paskyros, kurių duomenis importuoti. Palikite tuščią, jei norite importuoti visų paskyrų duomenis."
+        },
+        "date_from": {
+          "name": "Pradžios data",
+          "description": "Neprivaloma pirmoji importavimo diena. Nurodykite ją, jei norite papildyti istorinius ESO arba „Ignitis“ duomenis."
+        },
+        "date_to": {
+          "name": "Pabaigos data",
+          "description": "Neprivaloma paskutinė istorinių duomenų diena (numatytoji – šiandien). Būtina pradžios data. „Ignitis“ teikia tik pasibaigusių dienų duomenis, todėl vėliausia data yra vakar."
+        }
+      }
+    },
+    "backfill_cost": {
+      "name": "Papildyti sąnaudų istoriją iš „Recorder“",
+      "description": "Papildo trūkstamą sąnaudų statistiką pagal išsaugotus energijos duomenis ir istorines kainas.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Paskyra"
+        },
+        "date_from": {
+          "name": "Pirmoji diena"
+        },
+        "date_to": {
+          "name": "Paskutinė diena"
+        }
+      }
+    }
+  },
+  "issues": {
+    "deprecated_yaml": {
+      "title": "ESO YAML konfigūracija nebenaudotina",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Pašalinkite ESO YAML konfigūraciją",
+            "description": "ESO konfigūravimas per configuration.yaml nebenaudotinas. Esami nustatymai importuoti, o integraciją rasite skiltyje Nustatymai → Įrenginiai ir paslaugos.\n\nPašalinkite `eso:` bloką iš configuration.yaml, paleiskite „Home Assistant“ iš naujo ir pateikite formą."
+          }
+        }
+      }
+    }
+  },
+  "selector": {
+    "provider": {
+      "options": {
+        "eso": "ESO",
+        "ignitis": "Ignitis"
+      }
+    },
+    "auth_type": {
+      "options": {
+        "direct": "Tiesiogiai („Energy Smart“ API)",
+        "sso": "Per savitarną"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "next_energy_import": {
+        "name": "Kitas energijos duomenų importavimas"
+      },
+      "next_eso_report": {
+        "name": "Kitas ESO ataskaitos atnaujinimas"
+      },
+      "latest_hourly_energy_consumed": {
+        "name": "Paskutinės valandos suvartota energija"
+      },
+      "latest_hourly_energy_returned": {
+        "name": "Paskutinės valandos į tinklą atiduota energija"
+      },
+      "total_energy_used": {
+        "name": "Visa suvartota energija"
+      },
+      "energy_consumed_this_month": {
+        "name": "Šį mėnesį suvartota energija"
+      },
+      "energy_returned_this_month": {
+        "name": "Šį mėnesį į tinklą atiduota energija"
+      },
+      "meter_details": {
+        "name": "Skaitiklio informacija"
+      },
+      "stored_energy": {
+        "name": "Sukaupta energija"
+      },
+      "import_status": {
+        "name": "Importavimo būsena",
+        "state": {
+          "waiting": "Laukiama",
+          "success": "Pavyko",
+          "incomplete": "Importuota ne viskas"
+        }
+      },
+      "eso_portal_consumption_this_month": {
+        "name": "ESO savitarnos šio mėnesio suvartojimas"
+      },
+      "eso_portal_export_this_month": {
+        "name": "ESO savitarnos šio mėnesio atidavimas į tinklą"
+      },
+      "eso_report_grid_consumption": {
+        "name": "ESO ataskaitos suvartojimas iš tinklo"
+      },
+      "eso_report_grid_export": {
+        "name": "ESO ataskaitos atidavimas į tinklą"
+      },
+      "eso_report_net_export": {
+        "name": "ESO ataskaitos grynasis atidavimas į tinklą"
+      },
+      "eso_report_period": {
+        "name": "ESO ataskaitos laikotarpis"
+      },
+      "assigned_generation_capacity": {
+        "name": "Priskirta elektrinių galia"
+      },
+      "permitted_generation_capacity": {
+        "name": "Leistinoji generuoti galia"
+      },
+      "peak_grid_export": {
+        "name": "Didžiausia atidavimo į tinklą galia"
+      },
+      "export_capacity_headroom": {
+        "name": "Atidavimo į tinklą galios atsarga"
+      },
+      "generation_limit_utilization": {
+        "name": "Leistinosios generuoti galios išnaudojimas"
+      },
+      "generation_limit_exceedances": {
+        "name": "Generavimo galios viršijimų skaičius"
+      },
+      "estimated_annual_settlement_savings": {
+        "name": "Numatomas metinis atsiskaitymo sutaupymas"
+      },
+      "recommended_eso_settlement_method": {
+        "name": "ESO rekomenduojamas atsiskaitymo būdas"
+      },
+      "current_eso_settlement_method": {
+        "name": "Dabartinis ESO atsiskaitymo būdas"
+      },
+      "estimated_battery_capacity": {
+        "name": "Apskaičiuota kaupiklio talpa"
+      },
+      "estimated_summer_backup": {
+        "name": "Numatoma atsarginio tiekimo trukmė vasarą"
+      },
+      "estimated_winter_backup": {
+        "name": "Numatoma atsarginio tiekimo trukmė žiemą"
+      }
+    },
+    "button": {
+      "import_now": {
+        "name": "Importuoti dabar"
+      },
+      "refresh_eso_report": {
+        "name": "Atnaujinti ESO ataskaitą"
+      }
+    }
+  }
+}

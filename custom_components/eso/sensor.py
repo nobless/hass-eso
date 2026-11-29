@@ -160,7 +160,7 @@ class ESOLatestEnergySensor(RestoreSensor):
         storage_id = entry.runtime_data.object_ids[object_id]
         self._key = (object_id, metric)
         self._attr_unique_id = f"{storage_id}_latest_{metric}"
-        self._attr_name = f"Latest hourly energy {metric}"
+        self._attr_translation_key = f"latest_hourly_energy_{metric}"
         self._attr_extra_state_attributes = {
             "statistic_id": f"{DOMAIN}:energy_{metric}_{storage_id}",
         }
@@ -214,7 +214,7 @@ class ESOTotalEnergySensor(SensorEntity):
 
     _attr_should_poll = False
     _attr_has_entity_name = True
-    _attr_name = "Total energy used"
+    _attr_translation_key = "total_energy_used"
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
 
@@ -263,7 +263,7 @@ class ESOMonthlyEnergySensor(ESOTotalEnergySensor):
         super().__init__(entry, subentry)
         storage_id = entry.runtime_data.object_ids[subentry.data[CONF_ID]]
         self._attr_unique_id = f"{storage_id}_monthly_{metric}"
-        self._attr_name = f"Energy {metric} this month"
+        self._attr_translation_key = f"energy_{metric}_this_month"
         self._statistic_id = f"{DOMAIN}:energy_{metric}_{storage_id}"
         self._attr_extra_state_attributes = {"statistic_id": self._statistic_id}
 
@@ -289,7 +289,7 @@ class ESOObjectDetailsSensor(RestoreSensor):
 
     _attr_should_poll = False
     _attr_has_entity_name = True
-    _attr_name = "Meter details"
+    _attr_translation_key = "meter_details"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, entry, subentry: ConfigSubentry) -> None:
@@ -334,7 +334,7 @@ class ESOEnergyReportSensor(RestoreSensor):
         self._object_id = subentry.data[CONF_ID]
         self._metric = metric
         self._monthly = monthly
-        self._attr_name = name
+        self._attr_translation_key = name.lower().replace(" ", "_")
         self._attr_device_info = meter_device_info(entry, subentry)
         source = "portal_monthly" if monthly else "report"
         self._attr_unique_id = f"{entry.runtime_data.object_ids[self._object_id]}_{source}_{metric}"
@@ -384,6 +384,7 @@ class ESOReportInfoSensor(ESOEnergyReportSensor):
 class ESOStoredBankSensor(RestoreSensor):
     """Stored-energy balance for one metering object."""
 
+    _attr_has_entity_name = True
     _attr_should_poll = False
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
     _attr_device_class = SensorDeviceClass.ENERGY_STORAGE
@@ -398,8 +399,7 @@ class ESOStoredBankSensor(RestoreSensor):
         self._obj_name: str = subentry.data.get(CONF_NAME, self._obj_id)
         storage_id = entry.runtime_data.object_ids[self._obj_id]
         self._attr_unique_id = f"{storage_id}_stored_bank"
-        self._attr_has_entity_name = True
-        self._attr_name = "Stored energy"
+        self._attr_translation_key = "stored_energy"
         self._attr_extra_state_attributes = {}
 
     async def async_added_to_hass(self) -> None:
@@ -465,6 +465,7 @@ class ESOImportStatusSensor(RestoreSensor):
     """Report the account's most recent import outcome."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_has_entity_name = True
     _attr_should_poll = False
 
     def __init__(self, entry, meter=None, *, primary=True) -> None:
@@ -473,7 +474,7 @@ class ESOImportStatusSensor(RestoreSensor):
         self._attr_unique_id = f"{entry.entry_id}_import_status"
         if not primary:
             self._attr_unique_id += f"_{meter.subentry_id}"
-        self._attr_name = "Import status"
+        self._attr_translation_key = "import_status"
         self._attr_native_value = "waiting"
         self._attr_extra_state_attributes = {}
 
@@ -514,7 +515,7 @@ class ESONextRunSensor(SensorEntity):
     def __init__(self, entry, meter, key, name):
         self._entry = entry
         self._key = key
-        self._attr_name = name
+        self._attr_translation_key = name.lower().replace(" ", "_")
         self._attr_device_info = meter_device_info(entry, meter)
         self._attr_unique_id = f"{entry.entry_id}_{meter.subentry_id}_{key}"
 
