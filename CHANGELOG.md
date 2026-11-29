@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.4.1
+
+### Added
+
+- **Ignitis total energy returned.** The meter device now shows cumulative grid export in kWh from imported history when **Track returned energy** is enabled. The label is available in English and Lithuanian.
+- **Ignitis import diagnostics.** Debug logs now show the number of hourly rows in the provider response, making it easier to distinguish an empty response from rejected readings.
+
+### Fixed
+
+- **Ignitis retry timing.** Pressing **Import now** again while readings for the same day are still missing preserves the pending automatic retry and its retry count. A regression test covers repeated manual imports.
+- **Schedule time picker.** The picker now shows the saved time or the provider default. Ignitis shows **10:30**. For ESO, **05:10** is the start of its **05:10–07:10** default window. Turn off **Use provider default time** to set a fixed time. All times are Lithuanian local time.
+
+### Documentation
+
+- Added README credits for the original author, upstream contributors, and fork maintainer.
+
 ## 1.4.0
 
 This fork release is compared with [algirdasc/hass-eso at `5969af1`](https://github.com/algirdasc/hass-eso/commit/5969af16786d9af87b68dd9c79f2cfb22730c851). The upstream baseline already supports ESO and Ignitis, Ignitis self-service sign-in and date-range backfill, an ESO stored-energy sensor, and local brand assets. This release extends those features and adds new account, meter, and reporting controls.
