@@ -8,6 +8,8 @@ FIELDS = {
     "power_plant_power": "generation_limit_kw",
     "voltage": "voltage_kv",
     "meter_type": "meter_type",
+    "territory": "territory",
+    "provider": "electricity_supplier",
     "type": "property_type",
     "tariff_plan": "tariff_plan",
     "accounting_scheme_code": "accounting_scheme",
@@ -28,6 +30,7 @@ class ObjectDetailsParser(HTMLParser):
         self.field = None
         self.cell = 0
         self.fragments = []
+        self.in_link = False
 
     def handle_starttag(self, tag, attrs):
         if tag == "tr":
@@ -43,13 +46,19 @@ class ObjectDetailsParser(HTMLParser):
             self.fragments = []
         elif tag == "td":
             self.cell += 1
+        elif tag == "a":
+            self.in_link = True
+        elif tag == "img" and self.field == "electricity_supplier" and self.cell == 2:
+            self.fragments.append(dict(attrs).get("alt") or "")
 
     def handle_data(self, data):
-        if self.field and self.cell == 2:
+        if self.field and self.cell == 2 and not self.in_link and data.strip() != "?":
             self.fragments.append(data)
 
     def handle_endtag(self, tag):
-        if tag == "td" and self.field and self.cell == 2:
+        if tag == "a":
+            self.in_link = False
+        elif tag == "td" and self.field and self.cell == 2:
             value = " ".join("".join(self.fragments).split())
             if self.field in NUMERIC:
                 number = value.replace(",", ".")

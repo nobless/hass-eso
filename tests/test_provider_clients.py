@@ -430,3 +430,22 @@ class ESOEnergyReportTests(TestCase):
         report = eso.parse_energy_report(self.html.replace("7,5 kWh", "not available"), "123")
         self.assertEqual(report["consumed"], 1234.5)
         self.assertNotIn("estimated_battery_capacity_kwh", report)
+
+
+class ESOObjectDetailsTests(TestCase):
+    def test_supplier_logo_and_territory_without_action_labels(self):
+        parser = eso.ObjectDetailsParser()
+        parser.feed("""
+            <tr class="object-row-territory"><td>Territory</td><td>Sample zone</td></tr>
+            <tr class="object-row-provider"><td>Supplier</td><td><img alt="Sample supplier"></td></tr>
+            <tr class="object-row-payment_method"><td>Method</td>
+                <td>Sample method <a href="/change">Change method</a></td></tr>
+            <tr class="object-row-tariff_plan"><td>Tariff</td><td>Sample tariff <span>?</span></td></tr>
+            <tr class="object-row-address"><td>Address</td><td>Private fixture</td></tr>
+        """)
+        self.assertEqual(parser.details, {
+            "territory": "Sample zone",
+            "electricity_supplier": "Sample supplier",
+            "payment_method": "Sample method",
+            "tariff_plan": "Sample tariff",
+        })
