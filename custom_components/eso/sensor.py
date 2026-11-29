@@ -59,6 +59,23 @@ async def _read_meter_statistics(hass, query, *args):
         return None
 
 
+ESO_REPORT_DEVICE_FIELDS = (
+    ("period", "ESO report period", None),
+    ("assigned_generation_kw", "Assigned generation capacity", "kW"),
+    ("permitted_generation_kw", "Permitted generation capacity", "kW"),
+    ("peak_export_kw", "Peak grid export", "kW"),
+    ("export_capacity_headroom_kw", "Export capacity headroom", "kW"),
+    ("generation_limit_utilization_percent", "Generation limit utilization", "%"),
+    ("generation_limit_exceedances", "Generation limit exceedances", None),
+    ("estimated_annual_savings_eur", "Estimated annual settlement savings", "EUR"),
+    ("recommended_settlement_method", "Recommended ESO settlement method", None),
+    ("current_settlement_method", "Current ESO settlement method", None),
+    ("estimated_battery_capacity_kwh", "Estimated battery capacity", "kWh"),
+    ("estimated_summer_backup_hours", "Estimated summer backup", "h"),
+    ("estimated_winter_backup_hours", "Estimated winter backup", "h"),
+)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> None:
     """Add a stored-energy sensor for objects that track a balance."""
     meters = [sub for sub in entry.subentries.values() if sub.subentry_type == SUBENTRY_TYPE_OBJECT]
@@ -105,6 +122,10 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> N
                     ESOEnergyReportSensor(entry, subentry, "consumed", "ESO report grid consumption"),
                     ESOEnergyReportSensor(entry, subentry, "returned", "ESO report grid export"),
                     ESOEnergyReportSensor(entry, subentry, "net", "ESO report net export"),
+                    *(
+                        ESOReportInfoSensor(entry, subentry, key, name, unit)
+                        for key, name, unit in ESO_REPORT_DEVICE_FIELDS
+                    ),
                 ],
                 config_subentry_id=subentry.subentry_id,
             )
@@ -342,6 +363,17 @@ class ESOEnergyReportSensor(RestoreSensor):
                     if key not in {"period", "net", "consumed", "returned", "last_refreshed"}
                 }
             self.async_write_ha_state()
+
+
+class ESOReportInfoSensor(ESOEnergyReportSensor):
+    """Expose a report metric directly on the meter device page."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = None
+
+    def __init__(self, entry, subentry, metric, name, unit):
+        super().__init__(entry, subentry, metric, name)
+        self._attr_native_unit_of_measurement = unit
 
 
 class ESOStoredBankSensor(RestoreSensor):
