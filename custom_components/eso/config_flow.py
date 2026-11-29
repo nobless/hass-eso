@@ -282,7 +282,7 @@ def _object_subentry(obj: dict) -> ConfigSubentryData:
 
 def _login_error(error: ESOError) -> str:
     if isinstance(error, ESORateLimitError):
-        return "eso_rate_limited"
+        return "provider_rate_limited"
     if isinstance(error, ESOLoginPageError):
         return "eso_unexpected_page"
     if isinstance(error, ESOCodeFormError):

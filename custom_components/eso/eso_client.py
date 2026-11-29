@@ -48,7 +48,7 @@ class ESOConnectionError(ESOError):
 
 
 class ESORateLimitError(ESOConnectionError):
-    """ESO has temporarily throttled sign-in."""
+    """The energy provider is temporarily limiting requests."""
 
 
 class ESOLoginPageError(ESOConnectionError):

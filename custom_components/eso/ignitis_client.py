@@ -16,7 +16,7 @@ from .const import (
     POWER_CONSUMED,
     POWER_RETURNED,
 )
-from .eso_client import ESOAuthError, ESOConnectionError
+from .eso_client import ESOAuthError, ESOConnectionError, ESORateLimitError
 from .http_errors import request_failure
 from .meter_time import METER_TIMEZONE, hourly_timestamps, meter_timestamp
 from .readings import finite_reading
@@ -34,6 +34,12 @@ SSO_SESSION_COOKIE = ".AspNet.ApplicationCookie"
 SSO_TEMP_USER_DATAS_RE = re.compile(r"tempUserDatasId=([0-9a-fA-F-]{36})")
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _raise_for_status(response: requests.Response) -> None:
+    if response.status_code == 429:
+        raise ESORateLimitError("Ignitis is limiting requests (HTTP 429)")
+    response.raise_for_status()
 
 
 class IgnitisClient:
@@ -105,7 +111,7 @@ class IgnitisClient:
         if self._direct_credentials_rejected(response):
             raise ESOAuthError("Ignitis rejected the credentials")
         try:
-            response.raise_for_status()
+            _raise_for_status(response)
             _LOGGER.debug("Ignitis login response status: %s", response.status_code)
         except requests.exceptions.RequestException as e:
             raise ESOConnectionError(f"Ignitis direct login request failed ({request_failure(e)})") from e
@@ -128,7 +134,7 @@ class IgnitisClient:
                 params={"token": ticket, "callBackURL": callback},
                 timeout=HTTP_TIMEOUT,
             )
-            page.raise_for_status()
+            _raise_for_status(page)
         except requests.exceptions.RequestException as e:
             raise ESOConnectionError(f"Ignitis SSO login page request failed ({request_failure(e)})") from e
 
@@ -152,7 +158,7 @@ class IgnitisClient:
                 data={"Email": self.username, "Password": self.password},
                 timeout=HTTP_TIMEOUT,
             )
-            auth.raise_for_status()
+            _raise_for_status(auth)
         except requests.exceptions.RequestException as e:
             raise ESOConnectionError(f"Ignitis SSO credential request failed ({request_failure(e)})") from e
 
@@ -174,7 +180,7 @@ class IgnitisClient:
             )
             if response.status_code in (401, 403):
                 raise ESOAuthError("Ignitis refused to exchange the SSO ticket")
-            response.raise_for_status()
+            _raise_for_status(response)
         except requests.exceptions.RequestException as e:
             raise ESOConnectionError(f"Ignitis SSO ticket exchange failed ({request_failure(e)})") from e
         try:
@@ -194,7 +200,7 @@ class IgnitisClient:
         if self._direct_credentials_rejected(response):
             return False
         try:
-            response.raise_for_status()
+            _raise_for_status(response)
         except requests.exceptions.RequestException as e:
             raise ESOConnectionError(f"Ignitis login check failed ({request_failure(e)})") from e
         try:
@@ -238,7 +244,7 @@ class IgnitisClient:
             )
             if response.status_code in (401, 403):
                 raise ESOAuthError("Ignitis rejected the API token")
-            response.raise_for_status()
+            _raise_for_status(response)
             return response.json()
         except requests.exceptions.RequestException as e:
             _LOGGER.warning(

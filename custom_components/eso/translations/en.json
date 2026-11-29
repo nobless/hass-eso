@@ -118,7 +118,7 @@
     },
     "error": {
       "cannot_connect": "Failed to connect to your energy provider. Please try again.",
-      "eso_rate_limited": "ESO is limiting sign-in attempts. Wait before trying again.",
+      "provider_rate_limited": "Your energy provider is limiting requests. Wait before trying again.",
       "eso_unexpected_page": "ESO returned an unexpected page during sign-in. Try again later or check whether ESO self-service is available.",
       "eso_code_unavailable": "ESO did not provide a usable email-code form. Try requesting a new code.",
       "eso_code_expired": "The ESO email-code session has ended. Submit this form to request a fresh code.",
@@ -211,7 +211,7 @@
     },
     "error": {
       "cannot_connect": "Failed to connect to your energy provider. Please try again.",
-      "eso_rate_limited": "ESO is limiting sign-in attempts. Wait before trying again.",
+      "provider_rate_limited": "Your energy provider is limiting requests. Wait before trying again.",
       "eso_unexpected_page": "ESO returned an unexpected page during sign-in. Try again later or check whether ESO self-service is available.",
       "eso_code_unavailable": "ESO did not provide a usable email-code form. Try requesting a new code.",
       "eso_code_expired": "The ESO email-code session has ended. Submit this form to request a fresh code.",
@@ -287,7 +287,7 @@
         "all_configured": "All discovered objects are already configured.",
         "reconfigure_successful": "Object settings were updated successfully.",
         "cannot_connect": "Failed to connect to your energy provider. Please try again.",
-        "eso_rate_limited": "ESO is limiting sign-in attempts. Wait before trying again.",
+        "provider_rate_limited": "Your energy provider is limiting requests. Wait before trying again.",
         "eso_unexpected_page": "ESO returned an unexpected page during sign-in. Try again later or check whether ESO self-service is available.",
         "eso_code_unavailable": "ESO did not provide a usable email-code form. Try requesting a new code.",
         "eso_code_expired": "The ESO email-code session has ended. Reauthenticate the integration to request a fresh code.",

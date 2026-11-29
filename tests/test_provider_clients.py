@@ -335,6 +335,16 @@ class IgnitisClientTests(TestCase):
             },
         )
 
+    def test_rate_limiting_propagates_from_login_and_usage(self):
+        client = ignitis.IgnitisClient(USERNAME, PASSWORD)
+        throttled = html_response("https://energy-smart-api.ignitis.lt/", "", status=429)
+        self.session.post.return_value = throttled
+        with self.assertRaises(eso.ESORateLimitError):
+            client.login()
+        self.session.get.return_value = throttled
+        with self.assertRaises(eso.ESORateLimitError):
+            client.fetch_dataset(OBJECT_ID, REFERENCE_DATE)
+
     def test_portal_rerender_without_session_cookie_rejects_login(self):
         login_form = IGNITIS_FIXTURE["portal_login_html"]
         self.session.get.return_value = html_response(

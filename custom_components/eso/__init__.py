@@ -75,6 +75,7 @@ from .const import (
     IGNITIS_IMPORT_MINUTE,
     IGNITIS_MAX_PENDING_DAYS,
     IGNITIS_MAX_RETRIES,
+    IGNITIS_RANGE_CHUNK_DAYS,
     IGNITIS_RETRY_DELAY_SECONDS,
     PROVIDER_ESO,
     PROVIDER_IGNITIS,
@@ -89,6 +90,7 @@ from .eso_client import (
     ESOClient,
     ESOError,
     ESOManualCodeRequired,
+    ESORateLimitError,
     session_filename,
 )
 from .identities import async_reserve_object_ids
@@ -114,6 +116,15 @@ class ESORuntimeData:
     stored: dict[str, dict[str, float]] = field(default_factory=dict)
     ignitis_balances: dict[str, float] = field(default_factory=dict)
     object_ids: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class ImportResult:
+    """Energy import outcome used by the scheduler and the recovery queue."""
+
+    complete: bool
+    can_recover: bool = True
+    recovered_days: set[date] = field(default_factory=set)
 
 
 type ESOConfigEntry = ConfigEntry[ESORuntimeData]
@@ -204,6 +215,20 @@ def _missing_hours(dataset: dict, day: date, obj: dict) -> dict[str, int]:
 def _missing_days(dataset: dict, first: date, last: date, obj: dict) -> list[date]:
     days = (first + timedelta(days=offset) for offset in range((last - first).days + 1))
     return [day for day in days if any(_missing_hours(dataset, day, obj).values())]
+
+
+def _recovery_windows(days: set[date]) -> list[list[date]]:
+    """Group contiguous pending days without exceeding the provider's window."""
+    windows: list[list[date]] = []
+    for day in sorted(days):
+        if (
+            not windows
+            or len(windows[-1]) >= IGNITIS_RANGE_CHUNK_DAYS
+            or day - windows[-1][-1] != timedelta(days=1)
+        ):
+            windows.append([])
+        windows[-1].append(day)
+    return windows
 
 
 class IgnitisRecoveryData(TypedDict):
@@ -408,13 +433,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 await async_load_pending_days()
                 if date_from is None and retry == 0:
                     await async_track_ignitis_day(now)
-                if recover_pending and pending_days:
-                    try:
-                        await async_recover_pending_days(now)
-                    except Exception:
-                        _LOGGER.exception("Could not process the Ignitis recovery queue")
                 try:
-                    return await _async_import_generation(now, retry, date_from, date_to)
+                    result = await _async_import_generation(now, retry, date_from, date_to)
+                    if recover_pending and pending_days and result.can_recover:
+                        try:
+                            await async_recover_pending_days(now)
+                        except Exception:
+                            _LOGGER.exception("Could not process the Ignitis recovery queue")
+                    return result.complete
                 except Exception:
                     if date_from is None:
                         await async_queue_pending_day(
@@ -433,23 +459,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             _LOGGER.warning("Ignitis recovery expired for %s", ", ".join(map(str, sorted(expired))))
             pending_days.difference_update(expired)
             await async_save_pending_days()
-        for day in sorted(pending_days):
-            if day >= yesterday or unloaded or hass.is_stopping:
-                break  # The fresh daily import handles yesterday.
+        # The just-completed daily import may have queued writes that
+        # historical cumulative totals need to include.
+        windows = _recovery_windows({day for day in pending_days if day < yesterday})
+        if windows:
+            await get_instance(hass).async_block_till_done()
+        for window in windows:
+            if unloaded or hass.is_stopping:
+                break
+            start, end = window[0], window[-1]
             try:
-                complete = await _async_import_generation(
-                    now, 0, day_start(day), day_start(day), required_day=day
+                result = await _async_import_generation(
+                    now, 0, day_start(start), day_start(end), recovery_days=set(window)
                 )
-                if complete:
-                    # Recovered rows can seed the following day. Wait for
-                    # Recorder to commit them before reading the next anchor
-                    # or dropping this day from the persisted queue.
+                if result.recovered_days:
                     await get_instance(hass).async_block_till_done()
-                    pending_days.discard(day)
+                    pending_days.difference_update(result.recovered_days)
                     await async_save_pending_days()
-                    _LOGGER.info("[Ignitis %s] Recovered %s", entry.entry_id, day)
+                    _LOGGER.info(
+                        "[Ignitis %s] Recovered %d day(s) in %s to %s",
+                        entry.entry_id, len(result.recovered_days), start, end,
+                    )
+                if not result.can_recover:
+                    break
             except Exception:
-                _LOGGER.exception("Ignitis recovery failed for %s; will retry later", day)
+                _LOGGER.exception("Ignitis recovery failed for %s to %s", start, end)
 
     async def _async_import_generation(
         now: datetime,
@@ -457,35 +491,45 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         date_from: datetime | None = None,
         date_to: datetime | None = None,
         *,
-        required_day: date | None = None,
-    ) -> bool:
+        recovery_days: set[date] | None = None,
+    ) -> ImportResult:
         nonlocal retry_cancel
         if unloaded or hass.is_stopping:
-            return False
+            return ImportResult(False, can_recover=False)
         objects = _entry_objects(entry)
         target_day = now.astimezone(METER_TIMEZONE).date() - timedelta(days=1)
-        check_day = target_day if date_from is None else required_day
+        check_day = target_day if date_from is None else None
+        recovered = set(recovery_days or ())
         account = f"{provider} {entry.entry_id}"
         failed = False
         auth_failed = False
-        try:
-            _LOGGER.debug("[%s] Authenticating before import", account)
-            await hass.async_add_executor_job(client.login)
-        except ESOManualCodeRequired:
-            _LOGGER.info("[%s] Session expired. Enter a fresh code in Home Assistant.", account)
-            entry.async_start_reauth(hass)
-            return False
-        except ESOAuthError as err:
-            _LOGGER.error("[%s] Authentication failed: %s. Reconfigure the account.", account, err)
-            auth_failed = True
-        except ESOError as err:
-            _LOGGER.warning("[%s] Login failed: %s", account, err)
-            failed = True
-        except Exception:
-            _LOGGER.exception("[%s] Unexpected login failure", account)
-            failed = True
-        # Fetching after a failed login can reuse credentials from an earlier run.
-        for obj in objects if not (auth_failed or failed) else []:
+        rate_limited = False
+        can_recover = True
+        if recovery_days is None:
+            try:
+                _LOGGER.debug("[%s] Authenticating before import", account)
+                await hass.async_add_executor_job(client.login)
+            except ESOManualCodeRequired:
+                _LOGGER.info("[%s] Session expired. Enter a fresh code in Home Assistant.", account)
+                entry.async_start_reauth(hass)
+                return ImportResult(False, can_recover=False)
+            except ESOAuthError as err:
+                _LOGGER.error("[%s] Authentication failed: %s", account, err)
+                entry.async_start_reauth(hass)
+                auth_failed = True
+            except ESORateLimitError as err:
+                _LOGGER.warning("[%s] Login rate limited: %s", account, err)
+                rate_limited = True
+            except ESOError as err:
+                _LOGGER.warning("[%s] Login failed: %s", account, err)
+                failed = True
+            except Exception:
+                _LOGGER.exception("[%s] Unexpected login failure", account)
+                failed = True
+            can_recover = not (failed or auth_failed or rate_limited)
+        # The daily import and recovery share the authenticated session under
+        # the same entry lock. Failed login must never leave a token in use.
+        for obj in objects if can_recover else []:
             _LOGGER.debug("[%s] Fetching object %s", account, obj[CONF_ID])
             try:
                 if date_from is not None:
@@ -499,21 +543,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                     await hass.async_add_executor_job(client.fetch_dataset, obj[CONF_ID], now.astimezone(METER_TIMEZONE))
             except ESOManualCodeRequired:
                 entry.async_start_reauth(hass)
-                return False
+                return ImportResult(False, can_recover=False)
             except ESOAuthError as err:
                 _LOGGER.error("[%s] Object %s: authentication failed (%s)", account, obj[CONF_ID], err)
+                entry.async_start_reauth(hass)
                 auth_failed = True
+                break
+            except ESORateLimitError as err:
+                _LOGGER.warning("[%s] Data requests rate limited: %s", account, err)
+                rate_limited = True
                 break
             except ESOError as err:
                 _LOGGER.warning("[%s] Object %s: fetch failed (%s)", account, obj[CONF_ID], err)
                 failed = True
+                recovered.clear()
                 continue
             except Exception:
                 _LOGGER.exception("[%s] Object %s: unexpected fetch failure", account, obj[CONF_ID])
                 failed = True
+                recovered.clear()
                 continue
             if unloaded or hass.is_stopping:
-                return False
+                return ImportResult(False, can_recover=False)
             dataset = client.get_dataset(obj[CONF_ID])
             if (
                 provider == PROVIDER_IGNITIS
@@ -541,6 +592,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 # Providers may legitimately publish only part of today.
                 last_closed = min((date_to or now.astimezone(METER_TIMEZONE)).date(), target_day)
                 gaps = _missing_days(dataset, date_from.date(), last_closed, obj)
+                if recovery_days is not None:
+                    recovered.difference_update(gaps)
+                    complete_for_object = recovery_days.difference(gaps)
+                    # Only queue complete days per object during automatic
+                    # recovery. Missing days stay pending for a later run.
+                    dataset = {
+                        key: {
+                            ts: value
+                            for ts, value in dataset.get(key, {}).items()
+                            if datetime.fromtimestamp(ts, METER_TIMEZONE).date() in complete_for_object
+                        }
+                        for key in ENERGY_TYPE_MAP.values()
+                    }
                 if gaps:
                     failed = True
                     _LOGGER.warning(
@@ -550,6 +614,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             if date_from is not None and not any(dataset.get(key) for key in ENERGY_TYPE_MAP.values()):
                 failed = True
                 _LOGGER.warning("[%s] Object %s: no hourly data to backfill", account, obj[CONF_ID])
+                recovered.clear()
                 continue
             repair_following = date_from is not None or retry > 0
             await async_insert_statistics(hass, obj, dataset, repair_following=repair_following)
@@ -574,7 +639,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                     )
                 except ESOManualCodeRequired:
                     entry.async_start_reauth(hass)
-                    return False
+                    return ImportResult(False, can_recover=False)
                 except Exception as err:  # noqa: BLE001
                     failed = True
                     _LOGGER.warning(
@@ -593,9 +658,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 len(dataset.get(ENERGY_TYPE_MAP[CONF_CONSUMED], {})),
                 len(dataset.get(ENERGY_TYPE_MAP[CONF_RETURNED], {})),
             )
-        complete = not (failed or auth_failed)
+        if auth_failed or rate_limited:
+            if retry_cancel:
+                retry_cancel()
+                retry_cancel = None
+        if auth_failed or rate_limited or not objects:
+            recovered.clear()
+        can_recover = can_recover and not (auth_failed or rate_limited)
+        complete = not (failed or auth_failed or rate_limited)
+        result = ImportResult(complete, can_recover, recovered)
         if unloaded or hass.is_stopping:
-            return False
+            return ImportResult(False, can_recover=False)
         log_result = _LOGGER.info if complete else _LOGGER.warning
         log_result(
             "[%s] %s %s",
@@ -604,7 +677,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             "completed" if complete else "failed or incomplete",
         )
         if date_from is not None:
-            return complete
+            return result
 
         if not complete:
             await async_queue_pending_day(target_day)
@@ -616,7 +689,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 await get_instance(hass).async_block_till_done()
                 pending_days.discard(target_day)
                 await async_save_pending_days()
-        elif not auth_failed and retry < max_retries:
+        elif not auth_failed and not rate_limited and retry < max_retries:
             retry_at = dt_util.now() + timedelta(seconds=retry_delay)
             _LOGGER.warning(
                 "[%s] Retrying %s at %s (retry %d/%d)",
@@ -634,9 +707,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             retry_cancel = async_call_later(hass, retry_delay, _retry)
         elif pending_store is not None:
             _LOGGER.warning("[%s] Retained %s in the recovery queue", account, target_day)
-        elif not auth_failed:
+        elif not auth_failed and not rate_limited:
             _LOGGER.error("[%s] Import for %s remains incomplete after retries", account, target_day)
-        return complete
+        return result
 
     daily_import_cancel = None
 
