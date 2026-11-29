@@ -14,7 +14,7 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 import requests
 from .const import HTTP_TIMEOUT, IMAP_TIMEOUT
-from .energy_report import parse_energy_report
+from .energy_report import parse_energy_report, parse_monthly_summary
 from .form_parser import FormParser
 from .http_errors import request_failure
 from .meter_time import METER_TIMEZONE, meter_timestamp
@@ -809,6 +809,16 @@ class ESOClient:
         except requests.exceptions.RequestException:
             _LOGGER.debug("Could not read ESO assigned power plants")
         return details
+
+    def fetch_monthly_summary(self, obj: str) -> dict:
+        """Read the consumption landing page without mutating the import form."""
+        response = self.session.get(
+            f"{BASE_URL}/consumption", cookies=self.cookies,
+            allow_redirects=False, timeout=HTTP_TIMEOUT,
+        )
+        if response.status_code != 200:
+            return {}
+        return parse_monthly_summary(response.text, str(obj))
 
     def fetch_energy_report(self, meter_number: str) -> dict:
         """Fetch the default report and verify its selected meter."""

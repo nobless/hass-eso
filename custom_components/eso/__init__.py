@@ -122,6 +122,7 @@ class ESORuntimeData:
     ignitis_balances: dict[str, float] = field(default_factory=dict)
     object_ids: dict[str, str] = field(default_factory=dict)
     latest_energy: dict[tuple[str, str], tuple[int, float]] = field(default_factory=dict)
+    monthly_summaries: dict[str, dict] = field(default_factory=dict)
     energy_reports: dict[str, dict] = field(default_factory=dict)
     object_details: dict[str, dict] = field(default_factory=dict)
     import_status: dict = field(default_factory=dict)
@@ -767,6 +768,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 await async_insert_export_balance_statistics(hass, obj, dataset)
             if isinstance(client, ESOClient) and date_from is None:
                 object_id = obj[CONF_ID]
+                try:
+                    summary = await hass.async_add_executor_job(
+                        client.fetch_monthly_summary, object_id
+                    )
+                except Exception as err:
+                    _LOGGER.debug("Could not read ESO monthly summary (%s)", type(err).__name__)
+                else:
+                    if summary:
+                        summary["period"] = now.astimezone(METER_TIMEZONE).strftime("%Y-%m")
+                        entry.runtime_data.monthly_summaries[object_id] = summary
                 if object_id not in entry.runtime_data.object_details:
                     try:
                         details = await hass.async_add_executor_job(

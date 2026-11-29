@@ -100,6 +100,8 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> N
             async_add_entities(
                 [
                     ESOObjectDetailsSensor(entry, subentry),
+                    ESOEnergyReportSensor(entry, subentry, "consumed", "ESO portal consumption this month", monthly=True),
+                    ESOEnergyReportSensor(entry, subentry, "returned", "ESO portal export this month", monthly=True),
                     ESOEnergyReportSensor(entry, subentry, "consumed", "ESO report grid consumption"),
                     ESOEnergyReportSensor(entry, subentry, "returned", "ESO report grid export"),
                     ESOEnergyReportSensor(entry, subentry, "net", "ESO report net export"),
@@ -301,13 +303,15 @@ class ESOEnergyReportSensor(RestoreSensor):
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
 
-    def __init__(self, entry, subentry, metric, name):
+    def __init__(self, entry, subentry, metric, name, *, monthly=False):
         self._entry = entry
         self._object_id = subentry.data[CONF_ID]
         self._metric = metric
+        self._monthly = monthly
         self._attr_name = name
         self._attr_device_info = meter_device_info(entry, subentry)
-        self._attr_unique_id = f"{entry.runtime_data.object_ids[self._object_id]}_report_{metric}"
+        source = "portal_monthly" if monthly else "report"
+        self._attr_unique_id = f"{entry.runtime_data.object_ids[self._object_id]}_{source}_{metric}"
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
@@ -325,10 +329,12 @@ class ESOEnergyReportSensor(RestoreSensor):
 
     @callback
     def _refresh_report(self):
-        if report := self._entry.runtime_data.energy_reports.get(self._object_id):
-            self._attr_native_value = report[self._metric]
+        runtime = self._entry.runtime_data
+        reports = runtime.monthly_summaries if self._monthly else runtime.energy_reports
+        if report := reports.get(self._object_id):
+            self._attr_native_value = report.get(self._metric)
             self._attr_extra_state_attributes = {"report_period": report["period"]}
-            if self._metric == "net":
+            if self._metric == "net" or (self._monthly and self._metric == "consumed"):
                 self._attr_extra_state_attributes["report_details"] = {
                     key: value for key, value in report.items()
                     if key not in {"period", "net", "consumed", "returned"}

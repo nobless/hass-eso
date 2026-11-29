@@ -7,7 +7,7 @@ from html import unescape
 
 def _selected_option(html: str, name: str) -> tuple[str, str] | None:
     select = re.search(
-        rf'<select\b(?=[^>]*\bname=["\']{name}["\'])[^>]*>(.*?)</select>',
+        rf'<select\b(?=[^>]*\bname=["\']{re.escape(name)}["\'])[^>]*>(.*?)</select>',
         html, re.S,
     )
     if not select:
@@ -98,3 +98,32 @@ def parse_energy_report(html: str, meter_number: str) -> dict:
         "returned": float(returned),
         "net": float(returned - consumed),
     }
+
+
+def parse_monthly_summary(html: str, object_id: str) -> dict:
+    """Read the portal summary only when its selected object matches."""
+    selected = _selected_option(html, "objects[]")
+    if not selected or selected[0] != object_id:
+        return {}
+    summary = {}
+    for metric, label in (
+        ("consumed", "Šį mėnesį gauta iš tinklo"),
+        ("returned", "Šį mėnesį atiduota į tinklą"),
+    ):
+        match = re.search(
+            rf"{label}\s*<strong\b[^>]*>(.*?)</strong>", html, re.S
+        )
+        if match:
+            value = "".join(unescape(re.sub(r"<[^>]+>", "", match[1])).split())
+            if re.fullmatch(r"[0-9]+(?:[.,][0-9]+)?kWh", value):
+                summary[metric] = float(value[:-3].replace(",", "."))
+    if "consumed" in summary:
+        comparisons = re.findall(
+            r'class=["\']compare-stats-box__value["\'][^>]*>(.*?)</div>',
+            html, re.S,
+        )
+        for key, markup in zip(("previous_month_percent", "previous_year_percent"), comparisons):
+            value = re.sub(r"<[^>]+>", "", markup).strip()
+            if re.fullmatch(r"[+-]?[0-9]+%", value):
+                summary[key] = int(value[:-1])
+    return summary

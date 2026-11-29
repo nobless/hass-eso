@@ -466,3 +466,21 @@ class ESOObjectDetailsTests(TestCase):
         expected = {"assigned_capacity_kw": 4.25, "assigned_on": "2020-01-02"}
         self.assertEqual(eso.parse_assigned_plants("Synthetic address" + card * 2),
                          [expected, expected])
+
+
+class ESOMonthlySummaryTests(TestCase):
+    def test_portal_totals_and_comparisons_match_selected_object(self):
+        html = """
+            <select name="objects[]"><option value="123">Synthetic meter</option></select>
+            <div>Šį mėnesį gauta iš tinklo <strong>120.125 kWh</strong></div>
+            <div class="compare-stats-box__value">+4% <i></i></div>
+            <div class="compare-stats-box__value">-8%</div>
+            <div>Šį mėnesį atiduota į tinklą <strong>0 kWh</strong></div>
+        """
+        self.assertEqual(eso.parse_monthly_summary(html, "123"), {
+            "consumed": 120.125,
+            "returned": 0,
+            "previous_month_percent": 4,
+            "previous_year_percent": -8,
+        })
+        self.assertEqual(eso.parse_monthly_summary(html, "456"), {})
