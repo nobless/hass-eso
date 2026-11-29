@@ -280,6 +280,13 @@ def _entry_objects(entry: ESOConfigEntry) -> list[dict]:
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Import a legacy YAML configuration into a config entry."""
+    from homeassistant.helpers.start import async_at_start
+
+    from .otp_frontend import async_register_otp_frontend
+
+    async_at_start(hass, async_register_otp_frontend)
+    await async_register_otp_frontend(hass)
+
     if DOMAIN not in config:
         return True
     _LOGGER.warning(

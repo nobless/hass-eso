@@ -20,9 +20,16 @@ class ImportNowButton(ButtonEntity):
     def __init__(self, entry):
         self._entry = entry
         self._attr_device_info = account_device_info(entry)
-        self._attr_name = f"{entry.title} Import now"
+        self._attr_name = "Import now"
         self._attr_unique_id = f"{entry.entry_id}_import_now"
 
     async def async_press(self):
         if not await self._entry.runtime_data.async_import(dt_util.now()):
-            raise HomeAssistantError("Import incomplete. Check the account's Import status and logs.")
+            status = self._entry.runtime_data.import_status
+            reason = {
+                "reauthentication_required": "Reauthenticate ESO with a fresh email code, then retry.",
+                "authentication": "Check the account credentials and reauthenticate.",
+                "rate_limited": "The provider is rate limiting requests. Try again after the cooldown.",
+                "incomplete_data": "Some meter data or balance readings could not be imported. Check the integration logs.",
+            }.get(status.get("last_failure"), "Check Import status and the integration logs.")
+            raise HomeAssistantError(f"Import incomplete. {reason}")

@@ -10,6 +10,8 @@ March 31. Ignitis reports the current balance without a monthly series.
 
 import logging
 
+from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.statistics import get_last_statistics
 from homeassistant.components.sensor import (
     RestoreSensor,
     SensorDeviceClass,
@@ -94,6 +96,14 @@ class ESOLatestEnergySensor(RestoreSensor):
         if (state := await self.async_get_last_state()) is not None:
             if (timestamp := state.attributes.get("hour_start")) is not None:
                 self._attr_extra_state_attributes["hour_start"] = timestamp
+        statistic_id = self._attr_extra_state_attributes["statistic_id"]
+        history = await get_instance(self.hass).async_add_executor_job(
+            get_last_statistics, self.hass, 1, statistic_id, False, {"state"}
+        )
+        if rows := history.get(statistic_id):
+            row = rows[0]
+            if row["state"] is not None:
+                self._apply_reading(row["start"], row["state"])
         self.async_on_remove(
             async_dispatcher_connect(
                 self.hass, signal_import_status(self._entry.entry_id), self._update
@@ -105,13 +115,15 @@ class ESOLatestEnergySensor(RestoreSensor):
     def _update(self) -> None:
         if (reading := self._entry.runtime_data.latest_energy.get(self._key)) is None:
             return
-        timestamp, value = reading
+        self._apply_reading(*reading)
+        self.async_write_ha_state()
+
+    def _apply_reading(self, timestamp: float, value: float) -> None:
         hour_start = dt_util.utc_from_timestamp(timestamp).isoformat()
         if hour_start < self._attr_extra_state_attributes.get("hour_start", ""):
             return
         self._attr_native_value = value
         self._attr_extra_state_attributes["hour_start"] = hour_start
-        self.async_write_ha_state()
 
 
 class ESOStoredBankSensor(RestoreSensor):
@@ -204,7 +216,7 @@ class ESOImportStatusSensor(RestoreSensor):
         self._entry = entry
         self._attr_device_info = account_device_info(entry)
         self._attr_unique_id = f"{entry.entry_id}_import_status"
-        self._attr_name = f"{entry.title} import status"
+        self._attr_name = "Import status"
         self._attr_native_value = "waiting"
         self._attr_extra_state_attributes = {}
 
