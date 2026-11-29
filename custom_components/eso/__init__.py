@@ -606,7 +606,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             runtime.eso_details_refreshed.pop(object_id, None)
             return False
         if report:
-            runtime.energy_reports[object_id] = report
+            runtime.energy_reports[object_id] = {**report, "last_refreshed": dt_util.utcnow().isoformat()}
         elif object_id in runtime.energy_reports:
             runtime.eso_details_refreshed.pop(object_id, None)
         return bool(report)
