@@ -265,7 +265,7 @@ async def _async_sync_recorder(hass: HomeAssistant) -> None:
     # the queue is empty. An explicit queue marker waits behind that write.
     done = asyncio.get_running_loop().create_future()
     get_instance(hass).queue_task(SynchronizeTask(done))
-    await done
+    await asyncio.wait_for(asyncio.shield(done), timeout=10)
 
 
 def _entry_objects(entry: ESOConfigEntry) -> list[dict]:
@@ -492,7 +492,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             if not unloaded and not hass.is_stopping:
                 # External statistics are queued asynchronously. A new import
                 # must read the previous import's committed sums as its anchor.
-                await _async_sync_recorder(hass)
+                try:
+                    await _async_sync_recorder(hass)
+                except TimeoutError:
+                    _LOGGER.warning("[%s %s] Import deferred: Recorder did not respond", provider, entry.entry_id)
+                    publish_import_status(ImportResult(False, failure="recorder_timeout"))
+                    return False
                 await async_load_pending_days()
                 if startup and startup_is_early(now):
                     return True

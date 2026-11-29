@@ -8,6 +8,7 @@ from a previous bank year are ignored too because that credit burned on
 March 31. Ignitis reports the current balance without a monthly series.
 """
 
+import asyncio
 import logging
 from datetime import datetime
 
@@ -44,6 +45,18 @@ from .meter_time import METER_TIMEZONE
 from .object_details import FIELDS
 
 _LOGGER = logging.getLogger(__name__)
+
+
+async def _read_meter_statistics(hass, query, *args):
+    """Keep Recorder reads and pending writes from blocking entity tasks."""
+    recorder = get_instance(hass)
+    try:
+        async with asyncio.timeout(10):
+            await recorder.async_block_till_done()
+            return await recorder.async_add_executor_job(query, hass, *args)
+    except TimeoutError:
+        _LOGGER.warning("Recorder did not respond while refreshing ESO meter readings")
+        return None
 
 
 async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> None:
@@ -127,9 +140,9 @@ class ESOLatestEnergySensor(RestoreSensor):
             if (timestamp := state.attributes.get("hour_start")) is not None:
                 self._attr_extra_state_attributes["hour_start"] = timestamp
         statistic_id = self._attr_extra_state_attributes["statistic_id"]
-        history = await get_instance(self.hass).async_add_executor_job(
-            get_last_statistics, self.hass, 1, statistic_id, False, {"state"}
-        )
+        history = await _read_meter_statistics(
+            self.hass, get_last_statistics, 1, statistic_id, False, {"state"}
+        ) or {}
         if rows := history.get(statistic_id):
             row = rows[0]
             if row["state"] is not None:
@@ -194,12 +207,11 @@ class ESOTotalEnergySensor(SensorEntity):
         self.async_schedule_update_ha_state(force_refresh=True)
 
     async def async_update(self) -> None:
-        recorder = get_instance(self.hass)
-        # Imports enqueue Recorder writes before publishing their result.
-        await recorder.async_block_till_done()
-        history = await recorder.async_add_executor_job(
-            get_last_statistics, self.hass, 1, self._statistic_id, False, {"sum"}
+        history = await _read_meter_statistics(
+            self.hass, get_last_statistics, 1, self._statistic_id, False, {"sum"}
         )
+        if history is None:
+            return
         rows = history.get(self._statistic_id)
         self._attr_native_value = rows[0]["sum"] if rows else None
 
@@ -218,12 +230,12 @@ class ESOMonthlyEnergySensor(ESOTotalEnergySensor):
     async def async_update(self) -> None:
         now = datetime.now(METER_TIMEZONE)
         start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-        recorder = get_instance(self.hass)
-        await recorder.async_block_till_done()
-        history = await recorder.async_add_executor_job(
-            statistics_during_period, self.hass, start, now,
+        history = await _read_meter_statistics(
+            self.hass, statistics_during_period, start, now,
             {self._statistic_id}, "hour", None, {"state"},
         )
+        if history is None:
+            return
         readings = [
             row["state"] for row in history.get(self._statistic_id, ())
             if row.get("state") is not None

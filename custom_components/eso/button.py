@@ -38,6 +38,7 @@ class ImportNowButton(ButtonEntity):
             status = self._entry.runtime_data.import_status
             reason = {
                 "reauthentication_required": "Reauthenticate ESO with a fresh email code, then retry.",
+                "recorder_timeout": "Recorder did not respond. Try again once the database is available.",
                 "authentication": "Check the account credentials and reauthenticate.",
                 "rate_limited": "The provider is rate limiting requests. Try again after the cooldown.",
                 "incomplete_data": "Some meter data or balance readings could not be imported. Check the integration logs.",
