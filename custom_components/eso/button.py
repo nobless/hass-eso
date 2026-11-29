@@ -4,12 +4,20 @@ from homeassistant.components.button import ButtonEntity
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
-from .device import account_device_info
+from .const import SUBENTRY_TYPE_OBJECT
+from .device import account_device_info, meter_device_info
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
     """Expose an account-scoped manual import."""
-    async_add_entities([ImportNowButton(entry)])
+    meters = [sub for sub in entry.subentries.values() if sub.subentry_type == SUBENTRY_TYPE_OBJECT]
+    if not meters:
+        async_add_entities([ImportNowButton(entry)])
+    for index, meter in enumerate(meters):
+        async_add_entities(
+            [ImportNowButton(entry, meter, primary=index == 0)],
+            config_subentry_id=meter.subentry_id,
+        )
 
 
 class ImportNowButton(ButtonEntity):
@@ -17,11 +25,13 @@ class ImportNowButton(ButtonEntity):
 
     _attr_icon = "mdi:sync"
 
-    def __init__(self, entry):
+    def __init__(self, entry, meter=None, *, primary=True):
         self._entry = entry
-        self._attr_device_info = account_device_info(entry)
+        self._attr_device_info = meter_device_info(entry, meter) if meter else account_device_info(entry)
         self._attr_name = "Import now"
         self._attr_unique_id = f"{entry.entry_id}_import_now"
+        if not primary:
+            self._attr_unique_id += f"_{meter.subentry_id}"
 
     async def async_press(self):
         if not await self._entry.runtime_data.async_import(dt_util.now()):

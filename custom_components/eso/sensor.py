@@ -43,7 +43,14 @@ _LOGGER = logging.getLogger(__name__)
 
 async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities) -> None:
     """Add a stored-energy sensor for objects that track a balance."""
-    async_add_entities([ESOImportStatusSensor(entry)])
+    meters = [sub for sub in entry.subentries.values() if sub.subentry_type == SUBENTRY_TYPE_OBJECT]
+    if not meters:
+        async_add_entities([ESOImportStatusSensor(entry)])
+    for index, meter in enumerate(meters):
+        async_add_entities(
+            [ESOImportStatusSensor(entry, meter, primary=index == 0)],
+            config_subentry_id=meter.subentry_id,
+        )
     is_ignitis = entry.data.get(CONF_PROVIDER, DEFAULT_PROVIDER) == PROVIDER_IGNITIS
     for subentry in entry.subentries.values():
         if subentry.subentry_type != SUBENTRY_TYPE_OBJECT:
@@ -212,10 +219,12 @@ class ESOImportStatusSensor(RestoreSensor):
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_should_poll = False
 
-    def __init__(self, entry) -> None:
+    def __init__(self, entry, meter=None, *, primary=True) -> None:
         self._entry = entry
-        self._attr_device_info = account_device_info(entry)
+        self._attr_device_info = meter_device_info(entry, meter) if meter else account_device_info(entry)
         self._attr_unique_id = f"{entry.entry_id}_import_status"
+        if not primary:
+            self._attr_unique_id += f"_{meter.subentry_id}"
         self._attr_name = "Import status"
         self._attr_native_value = "waiting"
         self._attr_extra_state_attributes = {}
