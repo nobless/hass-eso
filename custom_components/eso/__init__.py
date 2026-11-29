@@ -874,8 +874,9 @@ async def async_insert_statistics(
         statistics = await _async_get_statistics(
             hass, metadata, generation_data, repair_following=repair_following
         )
-        _LOGGER.debug("Queuing %d rows for %s", len(statistics), statistic_id)
-        async_add_external_statistics(hass, metadata, statistics)
+        if statistics:
+            _LOGGER.debug("Queuing %d rows for %s", len(statistics), statistic_id)
+            async_add_external_statistics(hass, metadata, statistics)
 
 
 async def _async_get_statistics(
@@ -890,27 +891,34 @@ async def _async_get_statistics(
     start = utc_hour(min(generation_data))
     if repair_following:
         statistic_id = metadata["statistic_id"]
-        recorded = await get_instance(hass).async_add_executor_job(
-            statistics_during_period,
-            hass,
-            start,
-            None,
-            {statistic_id},
-            "hour",
-            None,
-            {"state"},
+        recorder = get_instance(hass)
+        end = utc_hour(max(generation_data)) + timedelta(hours=1)
+        recorded = await recorder.async_add_executor_job(
+            statistics_during_period, hass, start, end, {statistic_id}, "hour", None, {"state"}
         )
-        generation_data = dict(generation_data)
-        for row in recorded.get(statistic_id, []):
+        rows = recorded.get(statistic_id, [])
+        old_amounts = {row["start"]: finite_reading(row.get("state")) for row in rows}
+        first_change = min(
+            (ts for ts, amount in generation_data.items() if old_amounts.get(ts) != amount),
+            default=None,
+        )
+        if first_change is None:
+            return []
+
+        start = utc_hour(first_change)
+        generation_data = {
+            ts: amount for ts, amount in generation_data.items() if ts >= first_change
+        }
+        following = await recorder.async_add_executor_job(
+            statistics_during_period, hass, end, None, {statistic_id}, "hour", None, {"state"}
+        )
+        for row in rows + following.get(statistic_id, []):
             ts = row["start"]
-            if ts in generation_data:
+            if ts < first_change or ts in generation_data:
                 continue
             if (value := finite_reading(row.get("state"))) is None:
-                # Without the original per-hour amount we cannot safely
-                # rebuild the running sum across this row.
+                # The original hourly amount is necessary to preserve the total.
                 raise ValueError(f"Cannot rebuild {statistic_id}: missing state at {utc_hour(ts)}")
-            # A past correction changes all subsequent sums. Reuse their
-            # existing hourly amounts and let newly fetched amounts win.
             generation_data[ts] = value
 
     sum_ = await get_previous_sum(hass, metadata, start)
@@ -1065,8 +1073,9 @@ async def _async_insert_cost_series(
     cost_stats = await _async_get_statistics(
         hass, cost_metadata, costs, repair_following=repair_following
     )
-    _LOGGER.debug("Queuing %d cost rows for %s", len(cost_stats), statistic_id)
-    async_add_external_statistics(hass, cost_metadata, cost_stats)
+    if cost_stats:
+        _LOGGER.debug("Queuing %d cost rows for %s", len(cost_stats), statistic_id)
+        async_add_external_statistics(hass, cost_metadata, cost_stats)
 
 
 async def async_insert_export_balance_statistics(
