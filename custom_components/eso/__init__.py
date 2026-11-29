@@ -376,6 +376,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
     import_lock = import_locks.setdefault(entry.entry_id, asyncio.Lock())
     unloaded = False
     retry_cancel = None
+    retry_day: date | None = None
     retry_not_before = None
     pending_store = _pending_days_store(hass, entry) if provider == PROVIDER_IGNITIS else None
     pending_days: set[date] = set()
@@ -652,7 +653,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
         *,
         recovery_days: set[date] | None = None,
     ) -> ImportResult:
-        nonlocal retry_cancel, retry_not_before
+        nonlocal retry_cancel, retry_day, retry_not_before
         if unloaded or hass.is_stopping:
             return ImportResult(False, can_recover=False)
         objects = _entry_objects(entry)
@@ -924,6 +925,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
                 await _async_sync_recorder(hass)
                 pending_days.discard(target_day)
                 await async_save_pending_days()
+        elif provider == PROVIDER_IGNITIS and retry_cancel and retry_day == target_day:
+            _LOGGER.debug("[%s] Keeping the existing retry for %s", account, target_day)
         elif not auth_failed and (not rate_limited or provider_delay is not None) and retry < max_retries:
             delay = seconds if rate_limited else retry_delay
             retry_at = dt_util.utcnow() + timedelta(seconds=delay)
@@ -940,6 +943,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
             # A manual refresh may supersede an existing retry timer.
             if retry_cancel:
                 retry_cancel()
+            retry_day = target_day
             retry_cancel = async_call_later(hass, delay, _retry)
         elif pending_store is not None:
             _LOGGER.warning("[%s] Retained %s in the recovery queue", account, target_day)

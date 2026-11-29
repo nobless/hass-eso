@@ -365,3 +365,19 @@ async def test_new_account_imports_once(recorder_mock, hass, monkeypatch):
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
     login.assert_called_once()
+
+
+async def test_manual_ignitis_import_keeps_pending_retry(recorder_mock, hass, monkeypatch):
+    entry = mock_ignitis_entry(hass)
+    cancel = Mock()
+    timer = Mock(return_value=cancel)
+    monkeypatch.setattr(eso.IgnitisClient, "login", Mock())
+    monkeypatch.setattr(eso.IgnitisClient, "fetch_dataset", Mock())
+    monkeypatch.setattr(eso, "async_call_later", timer)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+
+    now = datetime.now(METER_TIMEZONE)
+    assert not await entry.runtime_data.async_import(now)
+    assert not await entry.runtime_data.async_import(now + timedelta(seconds=30))
+    timer.assert_called_once()
+    cancel.assert_not_called()

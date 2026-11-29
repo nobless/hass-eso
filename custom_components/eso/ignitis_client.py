@@ -410,6 +410,7 @@ class IgnitisClient:
         records = dataset.get("data") or []
         if not isinstance(records, list):
             raise ESOConnectionError("Ignitis hourly response did not contain a list of readings")
+        _LOGGER.debug("Ignitis hourly response contained %d rows", len(records))
         seen: set[float] = set()
         skipped = 0
         invalid = {POWER_CONSUMED: 0, POWER_RETURNED: 0}
