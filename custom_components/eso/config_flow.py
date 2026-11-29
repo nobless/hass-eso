@@ -77,6 +77,7 @@ CONF_NAME = "name"
 CONF_SELECTED = "selected"
 CONF_OBJECT = "object"
 CONF_OTP_CODE = "code"
+_OTP_RESEND_ACTION = "eso-resend-code"
 # Distinct form-field keys for the mailbox so they never collide with the ESO
 # account username/password when shown on the same form.
 CONF_IMAP_USERNAME = "imap_username"
@@ -309,6 +310,9 @@ class _ManualTwoFactorFlow:
     async def async_step_manual_login(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        from .otp_frontend import async_register_otp_frontend
+
+        await async_register_otp_frontend(self.hass)
         username, password = self._manual_credentials()
         if self._manual_client is not None and self._manual_client.username == username:
             password = self._manual_client.password
@@ -355,6 +359,11 @@ class _ManualTwoFactorFlow:
         errors: dict[str, str] = {}
         if user_input is not None:
             code = user_input.get(CONF_OTP_CODE, "").strip()
+            if code == _OTP_RESEND_ACTION:
+                result = await self.async_step_manual_resend()
+                if result.get("step_id") == "manual_code_menu":
+                    return self._show_manual_otp({})
+                return result
             if not code:
                 return await self.async_step_manual_code_menu()
             if self._manual_client is None:

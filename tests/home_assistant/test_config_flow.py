@@ -148,6 +148,10 @@ async def test_eso_manual_code_requests_and_resends_without_password_form(
     form = await hass.config_entries.flow.async_configure(flow_id, {"next_step_id": "manual_resend"})
     assert form["step_id"] == "manual_code_menu" and begin.call_count == 2
     await hass.config_entries.flow.async_configure(flow_id, {"next_step_id": "manual_otp"})
+    form = await hass.config_entries.flow.async_configure(
+        flow_id, {"code": "eso-resend-code"}
+    )
+    assert form["step_id"] == "manual_otp" and begin.call_count == 3
     verify.assert_not_called()
     result = await hass.config_entries.flow.async_configure(flow_id, {"code": "123456"})
     assert result["step_id"] == "objects"
