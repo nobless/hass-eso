@@ -100,3 +100,6 @@ ATTR_DATE_TO = "date_to"
 
 def signal_import_status(entry_id: str) -> str:
     return f"{DOMAIN}_{entry_id}_import_status"
+
+
+INITIAL_IMPORTS_KEY = f"{DOMAIN}.initial_imports"

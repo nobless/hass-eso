@@ -47,6 +47,7 @@ from .const import (
     DEFAULT_PRICE_CURRENCY,
     DEFAULT_PROVIDER,
     DOMAIN,
+    INITIAL_IMPORTS_KEY,
     PROVIDER_ESO,
     PROVIDER_IGNITIS,
     PROVIDERS,
@@ -593,6 +594,9 @@ class ESOConfigFlow(_ManualTwoFactorFlow, ConfigFlow, domain=DOMAIN):
                         data[CONF_IMAP] = self._imap
                 else:
                     data[CONF_AUTH_TYPE] = self._auth_type
+                self.hass.data.setdefault(INITIAL_IMPORTS_KEY, set()).add(
+                    _unique_id(self._provider, self._username)
+                )
                 return self.async_create_entry(
                     title=self._username, data=data, subentries=subentries
                 )

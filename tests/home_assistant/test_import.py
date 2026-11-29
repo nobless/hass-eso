@@ -343,3 +343,23 @@ async def test_retry_after_defers_import_and_controls_retry_timer(
     assert entry.runtime_data.import_status["retry_not_before"]
     assert not await entry.runtime_data.async_import(now)
     login.assert_called_once()
+
+
+async def test_new_account_imports_once(recorder_mock, hass, monkeypatch):
+    entry = mock_ignitis_entry(hass)
+    login = Mock()
+    yesterday = datetime.now(METER_TIMEZONE).date() - timedelta(days=1)
+
+    def daily(self, obj, now):
+        self.dataset[obj] = dataset_on(yesterday)
+
+    monkeypatch.setattr(eso.IgnitisClient, "login", login)
+    monkeypatch.setattr(eso.IgnitisClient, "fetch_dataset", daily)
+    hass.data[eso.INITIAL_IMPORTS_KEY] = {entry.unique_id}
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    login.assert_called_once()
+    assert entry.runtime_data.import_status["outcome"] == "success"
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    login.assert_called_once()

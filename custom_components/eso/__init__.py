@@ -71,6 +71,7 @@ from .const import (
     DEFAULT_PRICE_CURRENCY,
     DEFAULT_PROVIDER,
     DOMAIN,
+    INITIAL_IMPORTS_KEY,
     ENERGY_TYPE_MAP,
     EXPORT_BALANCE_KEY,
     IGNITIS_IMPORT_HOUR,
@@ -891,6 +892,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ESOConfigEntry) -> bool:
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _async_register_services(hass)
+    initial_imports = hass.data.get(INITIAL_IMPORTS_KEY, set())
+    if entry.unique_id in initial_imports:
+        initial_imports.discard(entry.unique_id)
+
+        async def async_initial_import() -> None:
+            _LOGGER.info("[%s %s] Starting first import", provider, entry.entry_id)
+            try:
+                await async_import_generation(dt_util.now())
+            except Exception:
+                _LOGGER.exception("[%s %s] First import failed", provider, entry.entry_id)
+
+        entry.async_create_background_task(hass, async_initial_import(), f"{DOMAIN} first import")
     return True
 
 
